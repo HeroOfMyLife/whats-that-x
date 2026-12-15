@@ -177,6 +177,8 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
   verification, synopses and cover art (all art and text belong to their publishers and authors)
 - [trace.moe](https://trace.moe) for anime scene search
 - React, Vite, Express, Zod. Scaffolding assisted by Claude Code.
+- Background art (`public/bg/`): *Zombie Loan* (Peach-Pit), *Closers* (Naddic Games), plus two more
+  illustrations (sources to be added). All belong to their creators and are used here for a non-commercial prototype.
 
 ## License
 

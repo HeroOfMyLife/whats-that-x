@@ -100,6 +100,10 @@ export default function App() {
   }
 
   return (
+    <>
+    {/* Decorative character art down both sides (wide screens only; see .side in index.css) */}
+    <div className="side left" aria-hidden="true" />
+    <div className="side right" aria-hidden="true" />
     <div className="page" onPaste={(e) => readImage(e.clipboardData.files[0])}>
       <header className="hero">
         <Logo />
@@ -267,6 +271,7 @@ export default function App() {
         scene search by <a href="https://trace.moe" target="_blank" rel="noreferrer">trace.moe</a>
       </footer>
     </div>
+    </>
   )
 }
 
