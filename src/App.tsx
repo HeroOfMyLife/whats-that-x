@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 
 const GENRES = ['Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Isekai', 'Cultivation', 'Romance', 'Slice of Life', 'Sci-Fi', 'Mecha', 'Horror', 'Mystery', 'Psychological', 'Sports', 'Supernatural', 'Historical', 'Martial Arts', 'Music', 'School']
-const FORMATS = ['Anime', 'Donghua', 'Aeni', 'Manga', 'Manhua', 'Manhwa', 'Manfra', 'Light Novel', 'Web Novel', 'Game', 'Visual Novel']
-const X_WORDS = ['Anime', 'Manhwa', 'Game', 'Donghua', 'Light Novel', 'Manga', 'Visual Novel', 'Web Novel']
+const FORMATS = ['Anime', 'Donghua', 'Aeni', 'Manga', 'Manhua', 'Manhwa', 'Manfra', 'Comic', 'Light Novel', 'Web Novel', 'Game', 'Visual Novel']
+const X_WORDS = ['Anime', 'Manhwa', 'Game', 'Comic', 'Donghua', 'Light Novel', 'Manga', 'Visual Novel', 'Web Novel']
 
 const EXAMPLES = [
   'Guy gets hit by a truck and reborn as a slime, then builds a monster nation',

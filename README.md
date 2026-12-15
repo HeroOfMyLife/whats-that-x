@@ -6,7 +6,7 @@ Silicon Valley Buildathon 2026 submission.
 
 "What was that anime where…?" Movie fans have tools like *What Is That Movie* and
 *FindFilm*. Fans of ACGN (anime, comics, games and novels) don't: anime, donghua, aeni,
-manga, manhua, manhwa, manfra, light novels, web novels, video games and visual novels. These works have long romanized titles, several
+manga, manhua, manhwa, manfra, Western comics and graphic novels, light novels, web novels, video games and visual novels. These works have long romanized titles, several
 adaptations (web novel → manhwa → anime) and are often seen as clips with no title
 attached. Their lore is also spread across media: the backstory to an anime may only exist in a game.
 Keyword search fails when all you remember is *"the kid with the ring
@@ -22,7 +22,7 @@ that has an old man living in it."*
 3. **Get up to 3 ranked matches** (configurable), each with:
    - a confidence meter, a **synopsis** from the official source, *why it fits*, and *what doesn't fit*
    - a **✓ Verified** check with real cover art: AniList for anime, comics and novels,
-     Wikipedia for Manfra, Wikipedia + Steam for games, VNDB for visual novels. Titles that can't be
+     Wikipedia for Manfra and Western comics, Wikipedia + Steam for games, VNDB for visual novels. Titles that can't be
      verified are flagged, so made-up answers never look real.
    - an **"Originally a …"** badge when it's an adaptation (e.g. the Radiant anime is originally a Manfra)
    - **Connected works:** the same franchise in other formats (game → anime, web novel →
@@ -31,7 +31,7 @@ that has an old man living in it."*
 4. **Narrow it down.** "Not it, try again" rules out a title and searches again.
    If the match is weak, the app asks one follow-up question, like the other apps do.
 
-Optional filters: any of the 11 ACGN formats, and 20 genres (Isekai, Cultivation, Romance…). Genres are a hint to the AI, not a hard filter, because people often misremember them.
+Optional filters: any of the 12 formats (including **Comic**: Marvel, DC, Dark Horse, Image and other American comics, plus European comics like *Valérian* and *Black Moon Chronicles*), and 20 genres (Isekai, Cultivation, Romance…). Genres are a hint to the AI, not a hard filter, because people often misremember them.
 
 ## Setup
 
@@ -50,6 +50,9 @@ Optional, free: `MAL_CLIENT_ID` from [myanimelist.net/apiconfig](https://myanime
 lets the app check MyAnimeList for titles AniList doesn't have.
 
 Optional: `MAX_CANDIDATES` (1–5, default 3) sets how many guesses the AI may return.
+
+Recommended: `CONTACT_URL` (e.g. your GitHub repo URL). Wikipedia gives anonymous apps with no contact
+details only 10 requests a minute; with one it allows 200, which matters once several people use the app.
 
 With both AI keys set, Claude is used unless `AI_PROVIDER=gemini`. Keys stay on the server and never reach the browser.
 Without any key, screenshot search still works for anime frames (trace.moe is free).
@@ -72,7 +75,7 @@ Open http://localhost:5174.
 | API server (validation, error handling) | `server/index.ts` |
 | AI prompt + structured output schema (Claude or Gemini), trace.moe | `server/identify.ts` |
 | Verification: AniList, MyAnimeList, Wikipedia + Steam, VNDB | `server/verify.ts` |
-| End-to-end smoke test (20 cases) | `scripts/smoke-test.mjs` |
+| End-to-end smoke test (26 cases) | `scripts/smoke-test.mjs` |
 
 - The AI (**Claude Opus 5.5**, or **Gemini** on the free tier) returns **structured JSON** from one
   shared Zod schema, so either provider gives the same shape. Gemini output is re-validated before use.
@@ -81,7 +84,10 @@ Open http://localhost:5174.
 - A search result is only accepted if its **name matches** (scored on title, country of origin and year),
   so a wrong cover is never shown. Anything AniList misses falls back to MyAnimeList, then Wikipedia.
 - Steam only supplies game cover art (4-second limit). If it's slow or down, the game stays verified and
-  uses Wikipedia's image. Wikipedia lookups retry once if a request drops.
+  uses Wikipedia's image.
+- Wikipedia lookups follow its rate-limit rules: each lookup is one request (exact page names like
+  "Infinity (comics)" first, then search, each returning description, cover and intro together), at most 3
+  at a time, results cached, and a 429 pauses all lookups for as long as Wikipedia asks.
 - VNDB covers flagged as suggestive are never shown.
 - Titles AniList misses are retried on **MyAnimeList** (official API, optional Client ID). Every anime/comic
   result also links to its MyAnimeList page (via AniList's stored MAL ID, no extra request) and to an
@@ -128,7 +134,22 @@ Open http://localhost:5174.
   also discarded the valid Wikipedia match, so a slow Steam could unverify any game. Fixed: Steam failures
   fall back to Wikipedia's cover, Steam's limit dropped from 10s to 4s so it can't hold up searches, and
   Wikipedia lookups retry once. Rechecked with Steam still slow: Genshin and Persona 4 verified, the fake game rejected.
-- **Smoke test** (`npm run test:smoke`, 20 cases: one per format, format filter, "Not it", vague input,
+- **Adding Western comics (user request):** a test search for an Avengers comic came back as a *Game* at 40%,
+  because the app had no format for Marvel or DC. Added a **Comic** format (American and European comics and
+  graphic novels), checked on Wikipedia. Testing it found three more problems:
+  - **Rate limit:** checking 16 comics at once got the app blocked by Wikipedia (HTTP 429). Its rules allow
+    anonymous apps only 10 requests a minute (200 with contact details in the User-Agent). Fix: one request
+    per lookup instead of 2–3, at most 3 at a time, caching, honouring Wikipedia's wait time, and a
+    `CONTACT_URL` setting. Before: 16 titles took 18s and 5 lost their check, cover or synopsis. After: 8 titles (comics, Manfra, a game and a fake) took 2.5s, all correct.
+  - **Missing covers:** Wikipedia's search API leaves out fair-use images by default, which is nearly every
+    comic cover. Fixed by asking for them explicitly.
+  - **Wrong comic, with a ✓:** the AI answered "Infinity" (Marvel, 2013) but the check accepted "The Infinity
+    War" (1992) as close enough, so the card would have shown the wrong comic's cover. Short names now need a
+    near-exact match, the best match wins instead of the first, and exact page names ("Infinity (comics)") are
+    tried before search. Rechecked: Infinity, Civil War, Hellboy, Saga and Black Moon Chronicles all verify
+    correctly; a fake comic is rejected. "The Black Moon Chronicles" also needed "The" ignored, since Wikipedia lists it without it.
+  - Six comic smoke tests (Marvel, DC, Dark Horse, Image, European sci-fi, European fantasy) all pass.
+- **Smoke test** (`npm run test:smoke`, 26 cases: one per format, format filter, "Not it", vague input,
   gibberish, prompt injection, lore connections, input validation): **20/20 passed** on Gemini
   Flash-Lite, 4–40s per search. A later run caught the Steam bug above (19/20); after the fix, both game cases pass.
 - **User test 1:** (who, what they searched for, did the right title show up, what confused them)
@@ -136,7 +157,8 @@ Open http://localhost:5174.
 
 ## Known limitations
 
-- Obscure Manfra and web novels with no AniList entry *and* no English Wikipedia page still show as "not verified" even when real.
+- Obscure Manfra, Western comics and web novels with no AniList entry *and* no English Wikipedia page still show as "not verified" even when real.
+- Without `CONTACT_URL`, heavy use can hit Wikipedia's 10-requests-a-minute limit, and some comics, games and Manfra then show as "not verified" until it resets.
 - Game covers come from Steam, so console- and mobile-only games (or any game while Steam is slow) show Wikipedia's image instead.
 - Free-tier Gemini response times vary a lot (usually 5–15s, occasionally 40s+). A paid model is far more consistent.
 - AniList's search sometimes returns a related entry (e.g. an OVA instead of the TV series).

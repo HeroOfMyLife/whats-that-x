@@ -26,7 +26,7 @@ const ANIME_FORMATS = ['Anime', 'Donghua', 'Aeni']
 export function sourceFor(format: string): 'anilist' | 'game' | 'vn' | 'wiki' {
   if (format === 'Game') return 'game'
   if (format === 'Visual Novel') return 'vn'
-  if (format === 'Manfra') return 'wiki'
+  if (format === 'Manfra' || format === 'Comic') return 'wiki'
   return 'anilist'
 }
 
@@ -56,7 +56,8 @@ export async function verifyAll(items: ToVerify[]): Promise<(Verified | null)[]>
 }
 
 // ---------- matching helpers ----------
-const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '')
+// Lowercase, strip accents/punctuation and a leading "The/A/An" ("The Black Moon Chronicles" ~ "Black Moon Chronicles").
+const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/^\s*(the|a|an)\s+/, '').replace(/[^a-z0-9]+/g, '')
 
 // 3 = same name; 2 = same main title before a subtitle ("Persona 4: The Animation" ~ "Persona 4"),
 // or one contains the other at a similar length; 0 = no match.
@@ -76,7 +77,8 @@ function nameScore(names: (string | null | undefined)[], targets: (string | null
     if (digits(mainTitle(n)) !== digits(mainTitle(t))) continue
     const [short, long] = a.length <= b.length ? [a, b] : [b, a]
     if (norm(mainTitle(n)) === b || norm(mainTitle(t)) === a) best = Math.max(best, 2)
-    else if (long.includes(short) && short.length / long.length >= 0.6) best = Math.max(best, 2)
+    // Containment must cover most of the name; short names need more ("Infinity" is NOT "The Infinity War").
+    else if (long.includes(short) && short.length / long.length >= (short.length < 12 ? 0.85 : 0.6)) best = Math.max(best, 2)
   }
   return best
 }
@@ -197,6 +199,15 @@ async function myAnimeList(it: ToVerify): Promise<Verified | null> {
 
 // ---------- Wikipedia (Manfra, games, and last-resort fallback) ----------
 // Wikipedia's one-line descriptions say what a page is ("French comic book series", "2016 video game").
+// Wikipedia names pages predictably ("Infinity (comics)", "Radiant (manfra)"), so those exact names are
+// tried first in one batched request; search is the fallback (it misses one-word titles like "Infinity").
+const WIKI_SUFFIX: Record<string, string[]> = {
+  Anime: ['anime', 'TV series'], Donghua: ['donghua', 'TV series'], Aeni: ['TV series'],
+  Manga: ['manga'], Manhwa: ['manhwa', 'webtoon'], Manhua: ['manhua'], Manfra: ['manfra', 'comics'],
+  Comic: ['comics', 'comic book', 'comic'], 'Light Novel': ['light novel', 'novel'], 'Web Novel': ['web novel', 'novel'],
+  Game: ['video game'],
+}
+
 const WIKI_KIND: Record<string, { hint: string; is: RegExp }> = {
   Anime: { hint: 'anime', is: /anime|animated|animation|television series|film/i },
   Donghua: { hint: 'donghua', is: /donghua|animated|animation|television series|web series/i },
@@ -205,60 +216,116 @@ const WIKI_KIND: Record<string, { hint: string; is: RegExp }> = {
   Manhwa: { hint: 'manhwa', is: /manhwa|webtoon|comic/i },
   Manhua: { hint: 'manhua', is: /manhua|comic/i },
   Manfra: { hint: 'manfra', is: /manfra|comic|bande dessin|manga/i },
+  Comic: { hint: 'comics', is: /comic|graphic novel|bande dessin|storyline|limited series|crossover/i },
   'Light Novel': { hint: 'light novel', is: /light novel|novel/i },
   'Web Novel': { hint: 'web novel', is: /web novel|novel/i },
   Game: { hint: 'video game', is: /game/i },
 }
 
-// Wikipedia now backs games and Manfra, so one dropped request shouldn't mark a right answer "unverified":
-// retry once on a network error, timeout, 429 or 5xx.
-async function fetchRetry(url: string, init: RequestInit = {}) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(8_000) })
-      if ((res.status === 429 || res.status >= 500) && attempt === 0) throw new Error(String(res.status))
-      return res
-    } catch (e) {
-      if (attempt > 0) throw e
-      await new Promise((r) => setTimeout(r, 500))
+// Wikipedia's rules (mediawiki.org/wiki/Wikimedia_APIs/Rate_limits): an anonymous client with a generic
+// User-Agent gets only 10 requests/minute; one whose User-Agent has a contact URL or email gets 200/minute.
+// Set CONTACT_URL (e.g. the project's GitHub page) so the app identifies itself. They also ask for at most
+// 3 requests at once and for waiting as long as a 429's Retry-After says (at least 5s).
+// One search can need ~15 lookups, so each lookup is a SINGLE request (search + description + cover + intro
+// together) and results are cached.
+const WIKI_UA = process.env.CONTACT_URL
+  ? `WhatsThatX/0.2 (${process.env.CONTACT_URL}) node-fetch`
+  : UA
+let wikiActive = 0
+const wikiQueue: (() => void)[] = []
+const wikiCache = new Map<string, unknown>()
+let wikiPausedUntil = 0
+
+async function wikiJson<T>(url: string): Promise<T | null> {
+  if (wikiCache.has(url)) return wikiCache.get(url) as T
+  while (wikiActive >= 3) await new Promise<void>((r) => wikiQueue.push(r))
+  wikiActive++
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const wait = wikiPausedUntil - Date.now()
+      if (wait > 0) { if (wait > 8_000) return null; await new Promise((r) => setTimeout(r, wait)) }
+      try {
+        const res = await fetch(url, { headers: { 'User-Agent': WIKI_UA }, signal: AbortSignal.timeout(8_000) })
+        if (res.ok) {
+          const json = await res.json() as T
+          if (wikiCache.size > 500) wikiCache.clear()
+          wikiCache.set(url, json)
+          return json
+        }
+        if (res.status === 429) {
+          const after = Number(res.headers.get('retry-after')) || 5
+          wikiPausedUntil = Date.now() + Math.max(5, after) * 1000 // pause ALL Wikipedia lookups, as asked
+          console.warn(`[wikipedia] rate-limited, pausing ${Math.max(5, after)}s${process.env.CONTACT_URL ? '' : ' (set CONTACT_URL for a higher limit)'}`)
+          continue
+        }
+        if (res.status < 500) return null // e.g. 404: a real "no"
+      } catch { /* network error or timeout */ }
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1500))
     }
+    return null
+  } finally {
+    wikiActive--
+    wikiQueue.shift()?.()
   }
 }
 
-interface WikiPage { key: string; title: string; description: string | null }
+interface WikiPage { title: string; description?: string; extract?: string; thumbnail?: { source: string }; index: number }
+
+// One request: full-text search, returning each hit's description, cover image and intro.
+async function wikiSearch(q: string): Promise<WikiPage[]> {
+  const params = new URLSearchParams({
+    action: 'query', format: 'json', formatversion: '2', redirects: '1',
+    generator: 'search', gsrsearch: q, gsrlimit: '6',
+    // pilicense any: covers are usually fair-use images, which Wikipedia leaves out by default
+    prop: 'description|pageimages|extracts', piprop: 'thumbnail', pithumbsize: '400', pilicense: 'any',
+    exintro: '1', explaintext: '1', exsentences: '3', exlimit: '6',
+  })
+  const json = await wikiJson<{ query?: { pages: WikiPage[] } }>(`https://en.wikipedia.org/w/api.php?${params}`)
+  return (json?.query?.pages ?? []).sort((a, b) => a.index - b.index)
+}
+
+// One request: exact page names (missing ones are simply absent), with the same details as wikiSearch.
+async function wikiPages(titles: string[]): Promise<WikiPage[]> {
+  const params = new URLSearchParams({
+    action: 'query', format: 'json', formatversion: '2', redirects: '1', titles: titles.slice(0, 20).join('|'),
+    prop: 'description|pageimages|extracts', piprop: 'thumbnail', pithumbsize: '400', pilicense: 'any',
+    exintro: '1', explaintext: '1', exsentences: '3', exlimit: '20',
+  })
+  const json = await wikiJson<{ query?: { pages: (WikiPage & { missing?: boolean })[] } }>(`https://en.wikipedia.org/w/api.php?${params}`)
+  return (json?.query?.pages ?? []).filter((p) => !p.missing)
+}
 
 async function wikipediaWork(it: ToVerify): Promise<Verified | null> {
   const kind = WIKI_KIND[it.format]
   if (!kind) return null
-  for (const q of [`${it.title} ${kind.hint}`, it.title]) {
-    const url = `https://en.wikipedia.org/w/rest.php/v1/search/title?limit=8&q=${encodeURIComponent(q)}`
-    const res = await fetchRetry(url, { headers: { 'User-Agent': UA } })
-    if (!res.ok) continue
-    const { pages } = await res.json() as { pages: WikiPage[] }
-    const page = pages.find((p) => p.description && kind.is.test(p.description)
-      // "Radiant (manfra)" -> "Radiant": compare names without the disambiguation suffix
-      && nameScore([p.title.replace(/\s*\([^)]*\)\s*$/, '')], [it.title, it.original_title]) >= 2)
+  // The title plus a format hint ("Radiant manfra") finds the right page first almost always;
+  // the original-language title ("Chroniques de la Lune Noire") is the backup.
+  const names = [...new Set([it.title, it.original_title].filter(Boolean) as string[])]
+  const exact = names.flatMap((n) => [...(WIKI_SUFFIX[it.format] ?? []).map((suf) => `${n} (${suf})`), n])
+  const queries = [...new Set([`${it.title} ${kind.hint}`, it.original_title, it.title].filter(Boolean) as string[])].slice(0, 2)
+  const lookups: (() => Promise<WikiPage[]>)[] = [() => wikiPages(exact), ...queries.map((q) => () => wikiSearch(q))]
+  for (const lookup of lookups) {
+    // Best name match wins, not the first acceptable one: an exact "Infinity (comics)" beats a near "The Infinity War".
+    // ("Radiant (manfra)" -> "Radiant": names are compared without the disambiguation suffix.)
+    let page: WikiPage | undefined
+    let bestScore = 1
+    for (const p of await lookup()) {
+      if (!p.description || !kind.is.test(p.description)) continue
+      const score = nameScore([p.title.replace(/\s*\([^)]*\)\s*$/, '')], [it.title, it.original_title])
+      if (score > bestScore) { page = p; bestScore = score }
+    }
     if (!page) continue
-    const s = await wikiSummary(page.key)
     const kindKey = ANIME_FORMATS.includes(it.format) ? 'anime' : 'manga'
     return {
-      source: 'Wikipedia', url: `https://en.wikipedia.org/wiki/${encodeURIComponent(page.key)}`,
+      source: 'Wikipedia', url: `https://en.wikipedia.org/wiki/${encodeURIComponent(page.title.replace(/ /g, '_'))}`,
       title: page.title.replace(/\s*\([^)]*\)\s*$/, ''),
       year: Number(page.description?.match(/\b(19|20)\d{2}\b/)?.[0]) || null,
-      image: s?.image ?? null, summary: clip(s?.extract),
-      links: it.format === 'Game' ? [] : [animePlanetLink(kindKey, it.title)],
+      image: page.thumbnail?.source ?? null, summary: clip(page.extract),
+      // Anime-Planet only lists anime and Asian comics, so no link for games or Western comics
+      links: it.format === 'Game' || it.format === 'Comic' ? [] : [animePlanetLink(kindKey, it.title)],
     }
   }
   return null
-}
-
-// Page summary: official cover (often a fair-use volume/box image) + the intro paragraph.
-async function wikiSummary(key: string) {
-  const res = await fetchRetry(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(key)}`,
-    { headers: { 'User-Agent': UA } })
-  if (!res.ok) return null
-  const j = await res.json() as { extract?: string; thumbnail?: { source: string }; originalimage?: { source: string } }
-  return { extract: j.extract ?? null, image: j.thumbnail?.source ?? j.originalimage?.source ?? null }
 }
 
 // ---------- Games: Wikipedia confirms it's a game, Steam supplies a portrait cover ----------

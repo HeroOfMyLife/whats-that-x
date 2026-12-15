@@ -3,7 +3,8 @@
 // "Expected" titles are matched loosely: any of the top 3 candidates containing the text passes.
 
 const BASE = process.env.BASE_URL ?? 'http://localhost:5174'
-const GAP_MS = 4000 // stay under the free AI tier's per-minute limit
+// Pause between searches to stay under the free AI tier's per-minute limit (and Wikipedia's, without CONTACT_URL)
+const GAP_MS = Number(process.env.GAP_MS ?? 4000)
 
 const find = (...names) => (j) => {
   const top = (j.candidates ?? []).slice(0, 3)
@@ -26,6 +27,12 @@ const CASES = [
   { name: 'Web Novel', body: { description: 'Chinese web novel, a man wakes up in a Victorian steampunk world with tarot-card secret societies and Beyonders' }, check: find('Lord of the Mysteries', 'Lord of Mysteries') },
   { name: 'Game', body: { description: 'Game where students fight in a TV world at midnight, and there was an anime of it too' }, check: find('Persona 4') },
   { name: 'Game (gacha)', body: { description: 'Open-world gacha game with elemental powers, a floating fairy companion and a lost twin' }, check: find('Genshin') },
+  { name: 'Comic (Marvel)', body: { description: 'Marvel event where the government makes heroes register their secret identities, and Iron Man and Captain America end up fighting' }, check: find('Civil War') },
+  { name: 'Comic (DC)', body: { description: 'DC graphic novel where the Joker tries to drive Commissioner Gordon insane, with a flashback to his origin as a failed comedian' }, check: find('Killing Joke') },
+  { name: 'Comic (Dark Horse)', body: { description: 'Dark Horse comic about a red demon with filed-down horns and a huge stone right hand who works for a paranormal bureau' }, check: find('Hellboy') },
+  { name: 'Comic (Image)', body: { description: "Image comic about a teenager whose dad is the world's strongest superhero, who turns out to be an alien sent to conquer Earth" }, check: find('Invincible') },
+  { name: 'Comic (European sci-fi)', body: { description: 'French sci-fi comic about two space-time agents, a man and a red-haired woman, that became a Luc Besson movie' }, check: find('Valérian', 'Valerian') },
+  { name: 'Comic (European fantasy)', body: { description: 'French dark fantasy comic about a half-elf mercenary named Wismerhill in a war against an evil emperor and the cult of the Black Moon' }, check: find('Black Moon') },
   { name: 'Visual Novel', body: { description: 'Visual novel where a self-proclaimed mad scientist sends text messages to the past with a modified microwave' }, check: find('Steins') },
 
   // --- behaviour ---

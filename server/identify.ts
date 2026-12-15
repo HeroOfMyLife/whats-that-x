@@ -24,7 +24,7 @@ export const GENRES = ['Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Ise
 
 export const FORMATS = [
   'Anime', 'Donghua', 'Aeni',
-  'Manga', 'Manhua', 'Manhwa', 'Manfra',
+  'Manga', 'Manhua', 'Manhwa', 'Manfra', 'Comic',
   'Light Novel', 'Web Novel',
   'Game', 'Visual Novel',
 ] as const
@@ -62,11 +62,12 @@ const Result = z.object({
   ),
 })
 
-const SYSTEM = `You identify works across the whole ACGN space: anime, donghua (Chinese animation), aeni (Korean animation), manga, manhua, manhwa, manfra (French manga-style comics), light novels, web novels, video games and visual novels. Users give vague, half-remembered descriptions.
+const SYSTEM = `You identify works across the whole ACGN space: anime, donghua (Chinese animation), aeni (Korean animation), manga, manhua, manhwa, manfra (French manga-style comics), Western comics and graphic novels, light novels, web novels, video games and visual novels. Users give vague, half-remembered descriptions.
 
 Users remember fragments: a scene, a character's look, a boss fight, a plot twist, an art style, roughly when they saw or played it. Descriptions may be wrong in places.
 - Propose up to ${MAX_CANDIDATES} real, published works. Never invent titles. If unsure a work exists, leave it out.
 - If the same story exists in several formats (e.g. game -> anime, web novel -> manhwa -> anime), list the format the user most likely saw as the candidate, and put the others in "connections".
+- "Comic" means Western comics and graphic novels: American comics (Marvel, DC, Dark Horse, Image, IDW, Boom! and others) and European comics / bande dessinée (e.g. Valérian and Laureline, Black Moon Chronicles, Asterix, Tintin). Manga-style French comics like Radiant are "Manfra" instead. For a Western comic, use the series or storyline name as it appears on English Wikipedia (e.g. "Civil War", "The Infinity Gauntlet", "Extremis"), and put the original-language title of a European comic in original_title.
 - If the candidate is an adaptation, its connections MUST start with its original source work, relation "Adapted from", in the correct format (e.g. the Radiant anime is adapted from a Manfra by Tony Valente; Solo Leveling's manhwa is adapted from a Web Novel).
 - connections are the cross-media lore map: prioritise links between games and anime/manga/novels (adaptations, prequels, side stories that explain backstory). Only list connections you are sure exist; empty is better than wrong.
 - For a screenshot: use the art style, character designs, outfits, logos and any visible text. If a "scene search hint" is given, treat it as strong evidence but check that it fits the image.
