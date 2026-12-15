@@ -1,0 +1,156 @@
+# What's That X? Find the anime, comic, novel or game you half-remember
+
+Silicon Valley Buildathon 2026 submission.
+
+## Problem
+
+"What was that anime where…?" Movie fans have tools like *What Is That Movie* and
+*FindFilm*. Fans of ACGN (anime, comics, games and novels) don't: anime, donghua, aeni,
+manga, manhua, manhwa, manfra, light novels, web novels, video games and visual novels. These works have long romanized titles, several
+adaptations (web novel → manhwa → anime) and are often seen as clips with no title
+attached. Their lore is also spread across media: the backstory to an anime may only exist in a game.
+Keyword search fails when all you remember is *"the kid with the ring
+that has an old man living in it."*
+
+## What it does
+
+1. **Describe it in your own words.** A plot fragment, a scene, a character, the art
+   style, roughly when you saw it.
+2. **Or paste a screenshot.** Anime frames are matched to the exact episode and
+   timestamp by trace.moe. Any image (including manga and manhwa panels) is also read by the AI,
+   with trace.moe's best guess passed along as a hint.
+3. **Get up to 3 ranked matches** (configurable), each with:
+   - a confidence meter, a **synopsis** from the official source, *why it fits*, and *what doesn't fit*
+   - a **✓ Verified** check with real cover art: AniList for anime, comics and novels,
+     Wikipedia for Manfra, Wikipedia + Steam for games, VNDB for visual novels. Titles that can't be
+     verified are flagged, so made-up answers never look real.
+   - an **"Originally a …"** badge when it's an adaptation (e.g. the Radiant anime is originally a Manfra)
+   - **Connected works:** the same franchise in other formats (game → anime, web novel →
+     manhwa → anime, prequel games, spin-offs), each one verified too
+   - a **lore tip**: what order to experience the franchise in for the full story
+4. **Narrow it down.** "Not it, try again" rules out a title and searches again.
+   If the match is weak, the app asks one follow-up question, like the other apps do.
+
+Optional filters: any of the 11 ACGN formats, and 20 genres (Isekai, Cultivation, Romance…). Genres are a hint to the AI, not a hard filter, because people often misremember them.
+
+## Setup
+
+```
+npm install
+```
+
+Give the server an AI key. Copy `.env.example` to `.env` and fill in **one** of:
+
+- `GEMINI_API_KEY` — **free**, from [Google AI Studio](https://aistudio.google.com/apikey) (no card).
+  If the default model isn't available to your key, set `GEMINI_MODEL` to one listed in AI Studio.
+  Note: on Gemini's free tier, Google may use prompts to improve its products.
+- `ANTHROPIC_API_KEY` — paid, from [console.anthropic.com](https://console.anthropic.com). Uses Claude Opus 5.5.
+
+Optional, free: `MAL_CLIENT_ID` from [myanimelist.net/apiconfig](https://myanimelist.net/apiconfig)
+lets the app check MyAnimeList for titles AniList doesn't have.
+
+Optional: `MAX_CANDIDATES` (1–5, default 3) sets how many guesses the AI may return.
+
+With both AI keys set, Claude is used unless `AI_PROVIDER=gemini`. Keys stay on the server and never reach the browser.
+Without any key, screenshot search still works for anime frames (trace.moe is free).
+
+```
+npm run dev
+```
+
+With the app running, `npm run test:smoke` checks the main features end to end (about 4 minutes).
+
+Open http://localhost:5174.
+
+**Logo:** save your logo as `public/logo.png` (transparent PNG). It appears above the title automatically.
+
+## How it's built
+
+| Part | File |
+|---|---|
+| React UI (describe, screenshot, filters, results, refine loop) | `src/App.tsx` |
+| API server (validation, error handling) | `server/index.ts` |
+| AI prompt + structured output schema (Claude or Gemini), trace.moe | `server/identify.ts` |
+| Verification: AniList, MyAnimeList, Wikipedia + Steam, VNDB | `server/verify.ts` |
+| End-to-end smoke test (20 cases) | `scripts/smoke-test.mjs` |
+
+- The AI (**Claude Opus 5.5**, or **Gemini** on the free tier) returns **structured JSON** from one
+  shared Zod schema, so either provider gives the same shape. Gemini output is re-validated before use.
+- Candidates **and** their connections are verified in one pass: one batched AniList GraphQL request
+  plus parallel Wikipedia/Steam/VNDB lookups. Every source is free and needs no key.
+- A search result is only accepted if its **name matches** (scored on title, country of origin and year),
+  so a wrong cover is never shown. Anything AniList misses falls back to MyAnimeList, then Wikipedia.
+- Steam only supplies game cover art (4-second limit). If it's slow or down, the game stays verified and
+  uses Wikipedia's image. Wikipedia lookups retry once if a request drops.
+- VNDB covers flagged as suggestive are never shown.
+- Titles AniList misses are retried on **MyAnimeList** (official API, optional Client ID). Every anime/comic
+  result also links to its MyAnimeList page (via AniList's stored MAL ID, no extra request) and to an
+  **Anime-Planet** search. Anime-Planet has no public API and blocks automated requests, so it is links only.
+- For screenshots, trace.moe runs **first** (~2s, capped at 8s) and its guess is given to the AI as a hint.
+  The two fail independently: an anime frame still gets its episode match if the AI is down or has no key.
+
+## Testing and iteration
+
+<!-- Judges score this. Keep it concrete. -->
+- **Bug found while building:** AniList returns *nothing* for a batch if any single title
+  in it doesn't exist, so one made-up suggestion hid all the real ones. Fixed by
+  looking each title up as its own one-result list. Verified with 2 real titles + 1 fake: the real ones were found and the fake one was flagged.
+- **Bug found while adding games:** Steam matched "Persona 4" to an upcoming remake whose
+  cover images live at a different address, so the card showed no art. Now it prefers exact
+  title matches, skips DLC, and falls back to the image Steam's search itself returns.
+- **Picking a free model by testing:** the largest Gemini model never answered (over 5 minutes),
+  and two Flash models returned "high demand" errors that the SDK silently retried, so the app looked frozen.
+  `gemini-3.5-flash-lite` answered a full search in ~15s, so it became the default. Added a 60-second
+  limit and clear "model busy" messages so the app can't hang again.
+- **Speed:** timing each stage showed the AI took ~21s (text) to ~26s (image); title checks and
+  trace.moe were ~2s each. Setting Gemini's thinking level to "low" cut AI time to ~5–8s with the same
+  answers. Screenshots are now shrunk to 1280px before upload, and the button shows a live seconds counter
+  because the free tier occasionally spikes (one image search took 42s, the next two 7s and 6s).
+- **Bug found while timing searches:** the AI romanized Solo Leveling as "Na Honjaman Lebel-eop",
+  so the AniList check missed it. Each title is now searched by both its original and English name.
+- **Radiant test (real user screenshot):** the app only found Radiant after being told the main
+  character's name, then showed another series' cover, no real synopsis, and never said it was originally a
+  French Manfra. Causes: the AniList check took the *first* search hit for "Radiant" (wrong series), and AniList
+  has no entry for French comics at all. Fixes: results must match by name (scored on title, country and
+  year), Manfra is checked on Wikipedia (with its official cover and intro), each result shows a synopsis
+  from its source plus an "Originally a …" badge, and trace.moe now runs first so its guess helps the AI read
+  the screenshot. After the fix, an anime still alone (no text) gave Radiant at 100%, with the Manfra source verified.
+- **Do filters make it faster? (no):** the same manhua search, 3 runs each, took a median 7.8s with no
+  filters and 17.1s with format + genre filters. The free tier's swings (6s to 48s for one search) are far
+  bigger than any effect of the filters. Both found the right title every time; filters gave one focused
+  match instead of a list with look-alikes. So they were kept for accuracy, not sold as a speed feature.
+- **Do fewer candidates make it faster? (no):** 12 timed runs across a famous, a mid-known and an obscure
+  title, allowing 3 vs 5 guesses. All 12 had the right title at #1, and the AI never used more than 2 slots
+  even when allowed 5, so the cap makes no measurable difference (3.8s to 40.7s either way). The default
+  is now 3 to cap the worst case. The lesson: AI time is the free tier's queue, not how much we ask for.
+- **Bug found by the smoke test (Steam):** one run failed because Genshin Impact showed as "not verified"
+  even though the AI was right. Steam's search was slow (7.5s per request); when it timed out, the error
+  also discarded the valid Wikipedia match, so a slow Steam could unverify any game. Fixed: Steam failures
+  fall back to Wikipedia's cover, Steam's limit dropped from 10s to 4s so it can't hold up searches, and
+  Wikipedia lookups retry once. Rechecked with Steam still slow: Genshin and Persona 4 verified, the fake game rejected.
+- **Smoke test** (`npm run test:smoke`, 20 cases: one per format, format filter, "Not it", vague input,
+  gibberish, prompt injection, lore connections, input validation): **20/20 passed** on Gemini
+  Flash-Lite, 4–40s per search. A later run caught the Steam bug above (19/20); after the fix, both game cases pass.
+- **User test 1:** (who, what they searched for, did the right title show up, what confused them)
+- **What changed after it:** …
+
+## Known limitations
+
+- Obscure Manfra and web novels with no AniList entry *and* no English Wikipedia page still show as "not verified" even when real.
+- Game covers come from Steam, so console- and mobile-only games (or any game while Steam is slow) show Wikipedia's image instead.
+- Free-tier Gemini response times vary a lot (usually 5–15s, occasionally 40s+). A paid model is far more consistent.
+- AniList's search sometimes returns a related entry (e.g. an OVA instead of the TV series).
+- Scene search (trace.moe) works for anime only. Manga and manhwa panels rely on the AI's vision.
+- The AI's knowledge has a cutoff, so very recent releases may be missed.
+
+## Credits
+
+- [Claude API](https://platform.claude.com) by Anthropic or [Gemini API](https://ai.google.dev) by Google for candidate suggestions and image reading
+- [AniList API](https://anilist.co), [MyAnimeList API](https://myanimelist.net/apiconfig/references/api/v2), [VNDB API](https://vndb.org), Wikipedia and the Steam store search for
+  verification, synopses and cover art (all art and text belong to their publishers and authors)
+- [trace.moe](https://trace.moe) for anime scene search
+- React, Vite, Express, Zod. Scaffolding assisted by Claude Code.
+
+## Team
+
+- Peter: …
