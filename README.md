@@ -1,3 +1,15 @@
+---
+title: What's That X
+emoji: 🔎
+colorFrom: pink
+colorTo: purple
+sdk: docker
+app_port: 7860
+pinned: false
+license: mit
+short_description: Find the anime, comic, novel or game you half-remember
+---
+
 # What's That X? Find the anime, comic, novel or game you half-remember
 
 Silicon Valley Buildathon 2026 submission.
@@ -64,6 +76,10 @@ npm run dev
 With the app running, `npm run test:smoke` checks the main features end to end (about 4 minutes).
 
 Open http://localhost:5174.
+
+**Deploying (Hugging Face Spaces, free, no card):** the `Dockerfile` builds and runs the app; the block at the
+top of this README holds the Space's settings. Create a Docker Space, add `GEMINI_API_KEY` as a secret and
+`GEMINI_MODEL` / `CONTACT_URL` as variables, then push this repository to the Space.
 
 **Logo:** save your logo as `public/logo.png` (transparent PNG). It appears above the title automatically.
 
