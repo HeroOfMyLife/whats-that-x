@@ -193,3 +193,44 @@ footer { margin-top: 32px; text-align: center; color: var(--muted); font-size: 1
   .scene, .cand { flex-direction: column; }
   .scene img { width: 100%; }
 }
+
+/* ---- "Who's that…?" silhouette reveal in the title ---- */
+.who { display: flex; align-items: center; justify-content: center; gap: 22px; }
+.who h1 { min-width: 0; }
+.who-char {
+  position: relative; flex-shrink: 0; width: 160px; height: 180px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: none; border: 0; cursor: pointer;
+}
+/* orange starburst behind the character, like the TV break's spiky background */
+.who-char::before {
+  content: ''; position: absolute; inset: -6px;
+  background:
+    radial-gradient(circle, rgba(255, 194, 51, .45) 0 28%, transparent 62%),
+    repeating-conic-gradient(rgba(255, 122, 26, .55) 0deg 9deg, transparent 9deg 20deg);
+  -webkit-mask: radial-gradient(circle, #000 35%, transparent 70%);
+          mask: radial-gradient(circle, #000 35%, transparent 70%);
+  animation: spin 18s linear infinite;
+}
+.who-char img {
+  position: relative; max-width: 100%; max-height: 100%; object-fit: contain;
+  filter: brightness(0) drop-shadow(0 0 1px #ffc233) drop-shadow(0 0 10px rgba(255, 122, 26, .9));
+  transition: filter .3s ease;
+}
+.who-char.revealed img { filter: drop-shadow(0 0 10px rgba(255, 194, 51, .55)); animation: reveal .5s ease-out; }
+.who-char.revealed::after { /* white flash on reveal */
+  content: ''; position: absolute; inset: 0; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, .9), transparent 65%);
+  animation: flash .5s ease-out forwards; pointer-events: none;
+}
+.who-char:focus-visible { outline: 2px solid var(--gold); outline-offset: 4px; border-radius: 12px; }
+@keyframes reveal { from { transform: scale(.9); } to { transform: none; } }
+@keyframes flash { from { opacity: 1; } to { opacity: 0; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .who-char::before, .who-char.revealed img, .who-char.revealed::after, .hero h1 .x { animation: none; }
+}
+@media (max-width: 600px) {
+  .who { flex-direction: column; gap: 6px; }
+  .who-char { width: 120px; height: 135px; }
+}

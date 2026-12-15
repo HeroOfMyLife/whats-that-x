@@ -2,7 +2,19 @@ import { useEffect, useState } from 'react'
 
 const GENRES = ['Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Isekai', 'Cultivation', 'Romance', 'Slice of Life', 'Sci-Fi', 'Mecha', 'Horror', 'Mystery', 'Psychological', 'Sports', 'Supernatural', 'Historical', 'Martial Arts', 'Music', 'School']
 const FORMATS = ['Anime', 'Donghua', 'Aeni', 'Manga', 'Manhua', 'Manhwa', 'Manfra', 'Comic', 'Light Novel', 'Web Novel', 'Game', 'Visual Novel']
-const X_WORDS = ['Anime', 'Manhwa', 'Game', 'Comic', 'Donghua', 'Light Novel', 'Manga', 'Visual Novel', 'Web Novel']
+// "Who's that Pokémon?"-style title: a character appears as a silhouette, then is revealed with its format.
+// Cut-outs live in public/x/ (made from art-src/ with rembg; see README).
+const WHO = [
+  { label: 'Manga', img: '/x/manga.webp' },
+  { label: 'Manhwa', img: '/x/manhwa.webp' },
+  { label: 'Manhua', img: '/x/manhua.webp' },
+  { label: 'Donghua', img: '/x/donghua.webp' },
+  { label: 'Light Novel', img: '/x/lightnovel.webp' },
+  { label: 'Web Novel', img: '/x/webnovel.webp' },
+  { label: 'Comic', img: '/x/comic.webp' },
+]
+const SILHOUETTE_MS = 2200
+const REVEAL_MS = 2600
 
 const EXAMPLES = [
   'Guy gets hit by a truck and reborn as a slime, then builds a monster nation',
@@ -107,7 +119,7 @@ export default function App() {
     <div className="page" onPaste={(e) => readImage(e.clipboardData.files[0])}>
       <header className="hero">
         <Logo />
-        <h1>What's that <RotatingX />?</h1>
+        <WhosThat />
         <p>Can't remember the name of that anime, manhwa, novel or game? Describe what you remember, or paste a screenshot.
           You'll also see how it connects across anime, comics, novels and games.</p>
       </header>
@@ -282,13 +294,33 @@ function Logo() {
 }
 
 // The "X" cycles through every format the app covers.
-function RotatingX() {
+function WhosThat() {
   const [i, setI] = useState(0)
+  const [revealed, setRevealed] = useState(false)
+
+  // Preload every character so the reveal never shows a half-loaded image
+  useEffect(() => { WHO.forEach((w) => { new Image().src = w.img }) }, [])
+
+  // silhouette -> reveal -> next character
   useEffect(() => {
-    const t = setInterval(() => setI((n) => (n + 1) % X_WORDS.length), 1800)
-    return () => clearInterval(t)
-  }, [])
-  return <span className="x" key={i}>{X_WORDS[i]}</span>
+    const t = setTimeout(() => {
+      if (revealed) { setRevealed(false); setI((n) => (n + 1) % WHO.length) } else setRevealed(true)
+    }, revealed ? REVEAL_MS : SILHOUETTE_MS)
+    return () => clearTimeout(t)
+  }, [i, revealed])
+
+  const w = WHO[i]
+  return (
+    <div className="who">
+      <button
+        type="button" className={revealed ? 'who-char revealed' : 'who-char'} key={i}
+        onClick={() => setRevealed(true)} title={revealed ? w.label : 'Who is it? Click to reveal'}
+      >
+        <img src={w.img} alt={revealed ? `A ${w.label} character` : 'A mystery character silhouette'} />
+      </button>
+      <h1>What's that <span className="x" key={`${i}-${revealed}`}>{revealed ? w.label : '???'}</span>?</h1>
+    </div>
+  )
 }
 
 function Cover({ v, format, alt, small }: { v: Verified | null; format: string; alt: string; small?: boolean }) {

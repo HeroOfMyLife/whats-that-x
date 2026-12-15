@@ -24,3 +24,6 @@ dist-ssr
 *.sw?
 
 .env
+
+# original artwork for the silhouettes (not published)
+art-src

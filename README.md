@@ -178,7 +178,13 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
 - [trace.moe](https://trace.moe) for anime scene search
 - React, Vite, Express, Zod. Scaffolding assisted by Claude Code.
 - Background art (`public/bg/`): *Zombie Loan* (Peach-Pit), *Closers* (Naddic Games), plus two more
-  illustrations (sources to be added). All belong to their creators and are used here for a non-commercial prototype.
+  illustrations (sources to be added).
+- "Who's that…?" title characters (`public/x/`), cut out of their cover or page art with
+  [rembg](https://github.com/danielgatis/rembg): Manga: *Magi* (Shinobu Ohtaka); Manhwa: *Yongbi the Invincible*
+  (Moon Jung-hoo, Ryu Ki-woon); Manhua: *Song of the Sky Pacers* (Xia Da); Light Novel: *Behind the Battle of the
+  Hero and the Demon King* manga cover; Web Novel: an ink illustration (source to be added); Comic: *Spider-Man*
+  (John Romita Jr., Marvel); Donghua: a character illustration (source to be added).
+- All artwork belongs to its creators and is used here for a non-commercial prototype.
 
 ## License
 
