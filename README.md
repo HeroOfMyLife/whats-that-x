@@ -182,8 +182,8 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
 - "Who's that…?" title characters (`public/x/`), cut out of their cover or page art with
   [rembg](https://github.com/danielgatis/rembg): Manga: Sinbad from *Magi* (Shinobu Ohtaka); Manhwa: *Yongbi the Invincible*
   (Moon Jung-hoo, Ryu Ki-woon); Manhua: *Song of the Sky Pacers* (Xia Da); Light Novel: *Behind the Battle of the
-  Hero and the Demon King* manga cover; Web Novel: an ink illustration (source to be added); Comic: *Spider-Man*
-  (John Romita Jr., Marvel); Donghua: a character illustration (source to be added).
+  Hero and the Demon King* manga cover; Web Novel: Fang Yuan from *Reverend Insanity* (Gu Zhen Ren); Comic: *Spider-Man*
+  (John Romita Jr., Marvel); Donghua: X from *To Be Hero X* (Li Haoling, bilibili).
 - All artwork belongs to its creators and is used here for a non-commercial prototype.
 
 ## License
@@ -193,4 +193,5 @@ are fetched live from the sources above and belong to their owners.
 
 ## Team
 
-- HeroOfMyLife: …
+Solo project by HeroOfMyLife: idea, design, all code (frontend, server, verification pipeline), testing and
+deployment, built with Claude Code as a coding assistant.
