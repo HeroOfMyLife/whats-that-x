@@ -177,8 +177,8 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
   verification, synopses and cover art (all art and text belong to their publishers and authors)
 - [trace.moe](https://trace.moe) for anime scene search
 - React, Vite, Express, Zod. Scaffolding assisted by Claude Code.
-- Background art (`public/bg/`): *Zombie Loan* (Peach-Pit), *Closers* (Naddic Games), plus two more
-  illustrations (sources to be added).
+- Background art (`public/bg/`): *Zombie Loan* (Peach-Pit), *Closers* (Naddic Games),
+  *Wonderful Everyday* (KeroQ), and a "Marty and Zane" fan illustration (artist unknown; will credit or remove on request).
 - "Who's that…?" title characters (`public/x/`), cut out of their cover or page art with
   [rembg](https://github.com/danielgatis/rembg): Manga: Sinbad from *Magi* (Shinobu Ohtaka); Manhwa: *Yongbi the Invincible*
   (Moon Jung-hoo, Ryu Ki-woon); Manhua: *Song of the Sky Pacers* (Xia Da); Light Novel: *Behind the Battle of the
