@@ -173,6 +173,11 @@ Open http://localhost:5174.
 - [trace.moe](https://trace.moe) for anime scene search
 - React, Vite, Express, Zod. Scaffolding assisted by Claude Code.
 
+## License
+
+MIT © 2026 HeroOfMyLife. The license covers this code only: covers, synopses and titles shown in the app
+are fetched live from the sources above and belong to their owners.
+
 ## Team
 
-- Peter: …
+- HeroOfMyLife: …
