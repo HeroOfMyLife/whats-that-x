@@ -8,7 +8,7 @@
 // A search result is only accepted if its NAME matches: a wrong cover is worse than "unverified".
 
 export interface Verified {
-  source: 'AniList' | 'MyAnimeList' | 'Wikipedia' | 'VNDB'
+  source: 'AniList' | 'MyAnimeList' | 'MangaUpdates' | 'Comic Vine' | 'Wikipedia' | 'VNDB'
   url: string
   title: string
   image: string | null
@@ -40,9 +40,10 @@ export async function verifyAll(items: ToVerify[]): Promise<(Verified | null | '
     aniList(anilistIdx.map((i) => items[i]))
       .then((hits) => hits.forEach((h, k) => { out[anilistIdx[k]] = h }))
       .catch((err) => { if (err instanceof AniListBusy) anilistBusy = true })
-      // No good AniList match? Try MyAnimeList, then Wikipedia.
+      // No good AniList match? Try MyAnimeList, then MangaUpdates (print formats), then Wikipedia.
       .then(() => Promise.all(anilistIdx.filter((i) => !out[i]).map(async (i) => {
         out[i] = await myAnimeList(items[i]).catch(() => null)
+          ?? await mangaUpdates(items[i]).catch(() => null)
           ?? await wikipediaWork(items[i]).catch(() => null)
           ?? (anilistBusy ? 'busy' : null)
       }))),
@@ -52,6 +53,8 @@ export async function verifyAll(items: ToVerify[]): Promise<(Verified | null | '
         if (kind === 'game') out[i] = await game(it)
         else if (kind === 'vn') out[i] = await visualNovel(it)
         else if (kind === 'wiki') out[i] = await wikipediaWork(it)
+          ?? await mangaUpdates(it).catch(() => null)
+          ?? await comicVine(it).catch(() => null)
       } catch { /* leave unverified */ }
     }),
   ])
@@ -416,6 +419,13 @@ export interface CharacterHit {
   names: string[] // every title of the series, for matching against AI candidates
   format: string
   year: number
+  // strong: exactly one AniList character has this name. support: one Kitsu character has it.
+  // ambiguous: several characters share it ("Bebe" is also a Madoka character's nickname).
+  // None of them push the AI's guesses down: names repeat across series (AniList's only "Fang Yuan"
+  // is from The Ravages of Time, not Reverend Insanity), so the user sees both and picks.
+  strength: 'strong' | 'support' | 'ambiguous'
+  source: 'AniList' | 'Kitsu'
+  typedIndex?: number
 }
 
 const ANILIST_FORMAT = (format: string | null, country: string | null): string | null => {
@@ -453,19 +463,170 @@ export async function worksForCharacters(names: string[]): Promise<CharacterHit[
     const exact = chars.filter((c) => fullNames(c).some((n) => norm(n) === t || norm(n.split(/\s+/).reverse().join(' ')) === t))
     const partial = chars.filter((c) => fullNames(c).some((n) => n.split(/\s+/).some((p) => norm(p) === t)))
     const match = exact[0] ?? (!/\s/.test(typed.trim()) && partial.length === 1 ? partial[0] : null)
+    const strength = exact.length > 1 ? 'ambiguous' as const : 'strong' as const
     const m = match?.media.nodes[0]
     const format = m && ANILIST_FORMAT(m.format, m.countryOfOrigin)
     if (!match || !m || !format) return
     hits.push({
+      typedIndex: i,
       character: match.name.full ?? typed,
       title: m.title.english || m.title.romaji || '',
       original_title: m.title.romaji || '',
       names: [m.title.english, m.title.romaji, m.title.native, ...m.synonyms].filter(Boolean) as string[],
       format,
       year: m.startDate.year ?? 0,
+      strength,
+      source: 'AniList',
     })
   })
-  return hits
+  // Names AniList doesn't know: try Kitsu (it has Bebe from Coiling Dragon and Yao Lao from
+  // Battle Through the Heavens, which AniList lacks). Jikan (MyAnimeList) was tried too but timed out.
+  const missing = wanted.filter((n, i) => !hits.some((h) => h.strength === 'strong' && h.typedIndex === i))
+  const kitsu = await Promise.all(missing.map((n) => kitsuCharacter(n).catch(() => null)))
+  return [...hits, ...kitsu.filter((h): h is CharacterHit => !!h)]
+}
+
+const KITSU_FORMAT: Record<string, string> = {
+  TV: 'Anime', movie: 'Anime', OVA: 'Anime', ONA: 'Anime', special: 'Anime', music: 'Anime',
+  manga: 'Manga', one_shot: 'Manga', manhua: 'Manhua', manhwa: 'Manhwa', novel: 'Light Novel', oel: 'Manga',
+}
+interface KitsuItem { id: string; type: string; attributes: Record<string, unknown>; relationships?: Record<string, { data?: { id: string; type: string } | { id: string; type: string }[] | null }> }
+async function kitsuCharacter(typed: string): Promise<CharacterHit | null> {
+  const url = `https://kitsu.io/api/edge/characters?filter[name]=${encodeURIComponent(typed)}&page[limit]=5&include=mediaCharacters.media`
+  const res = await fetch(url, { headers: { Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(5000) })
+  if (!res.ok) return null
+  const json = (await res.json()) as { data?: KitsuItem[]; included?: KitsuItem[] }
+  const t = norm(typed)
+  const exact = (json.data ?? []).filter((c) => {
+    const names = [c.attributes.canonicalName, ...((c.attributes.otherNames as string[] | undefined) ?? [])].filter(Boolean) as string[]
+    return names.some((n) => norm(n) === t || norm(n.split(/\s+/).reverse().join(' ')) === t)
+  })
+  if (exact.length !== 1) return null // none, or several different characters share the name
+  const byKey = new Map((json.included ?? []).map((x) => [`${x.type}/${x.id}`, x]))
+  const links = exact[0].relationships?.mediaCharacters?.data
+  for (const link of Array.isArray(links) ? links : []) {
+    const mc = byKey.get(`mediaCharacters/${link.id}`)
+    const ref = mc?.relationships?.media?.data
+    const media = ref && !Array.isArray(ref) ? byKey.get(`${ref.type}/${ref.id}`) : undefined
+    const a = media?.attributes as { canonicalTitle?: string; titles?: Record<string, string | null>; abbreviatedTitles?: string[] | null; subtype?: string; startDate?: string | null } | undefined
+    const format = a?.subtype && KITSU_FORMAT[a.subtype]
+    if (!a?.canonicalTitle || !format) continue
+    const titles = a.titles ?? {}
+    return {
+      character: String(exact[0].attributes.canonicalName ?? typed),
+      title: titles.en || a.canonicalTitle,
+      original_title: titles.en_jp || titles.en_cn || titles.en_kr || a.canonicalTitle,
+      names: [a.canonicalTitle, ...Object.values(titles), ...(a.abbreviatedTitles ?? [])].filter(Boolean) as string[],
+      format,
+      year: Number(a.startDate?.slice(0, 4)) || 0,
+      strength: 'support',
+      source: 'Kitsu',
+    }
+  }
+  return null
 }
 
 export const sameWork = (a: string[], b: string[]) => nameScore(a, b) >= 2
+
+// ---------- MangaUpdates (Baka-Updates): niche manhua, manhwa, novels and manga ----------
+// Free public API, no key. Far better than AniList for Chinese and Korean titles and web novels,
+// and it lists manfra ("French"). It matches alternate names too: "Reverend Insanity" is listed as
+// "Gu Daoist Master", and the search reports which name matched (hit_title).
+const MU_TYPES: Record<string, string[]> = {
+  Manga: ['Manga'], Manhwa: ['Manhwa'], Manhua: ['Manhua'], Manfra: ['French'],
+  'Light Novel': ['Novel'], 'Web Novel': ['Novel'],
+}
+interface MUResult {
+  hit_title: string
+  record: { title: string; url: string; description: string | null; type: string; year: string | null
+    image?: { url?: { original?: string | null } } | null }
+}
+const muCache = new Map<string, Verified | null>()
+let muActive = 0
+async function muSearch(q: string): Promise<MUResult[]> {
+  while (muActive >= 2) await new Promise((r) => setTimeout(r, 150)) // be gentle: 2 at a time
+  muActive++
+  try {
+    const res = await fetch('https://api.mangaupdates.com/v1/series/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': WIKI_UA },
+      body: JSON.stringify({ search: q, perpage: 8 }),
+      signal: AbortSignal.timeout(6000),
+    })
+    if (!res.ok) return []
+    return ((await res.json()) as { results?: MUResult[] }).results ?? []
+  } finally { muActive-- }
+}
+
+async function mangaUpdates(it: ToVerify): Promise<Verified | null> {
+  const types = MU_TYPES[it.format]
+  if (!types) return null // print formats only (no anime, games or Western comics)
+  const key = `${it.format}|${it.title}|${it.original_title ?? ''}`
+  if (muCache.has(key)) return muCache.get(key) ?? null
+  const queries = [...new Set([it.title, it.original_title].filter((q): q is string => !!q && q.trim().length > 0))]
+  const pool = (await Promise.all(queries.map(muSearch))).flat()
+  let best: MUResult | null = null
+  let bestScore = 0
+  for (const r of pool) {
+    if (r.record.type === 'Doujinshi') continue // fan works, never the answer
+    const name = nameScore([r.record.title, r.hit_title], [it.title, it.original_title])
+    if (name === 0) continue
+    let score = name + (types.includes(r.record.type) ? 1 : -1)
+    const y = Number(r.record.year)
+    if (it.year && y) score += Math.abs(it.year - y) <= 1 ? 1 : Math.abs(it.year - y) > 3 ? -1 : 0
+    if (score > bestScore) { best = r; bestScore = score }
+  }
+  const v: Verified | null = best && {
+    source: 'MangaUpdates', url: best.record.url, title: best.record.title.replace(/\s*\(Novel\)$/, ''),
+    image: best.record.image?.url?.original ?? null,
+    year: Number(best.record.year) || null,
+    summary: clip(best.record.description?.replace(/\[\/?[a-z]+[^\]]*\]/gi, '')),
+  }
+  if (muCache.size > 500) muCache.clear()
+  muCache.set(key, v)
+  return v
+}
+
+// ---------- Comic Vine: Western comics (needs a free key) ----------
+// Get one at https://comicvine.gamespot.com/api/ and set COMICVINE_API_KEY. Without it this is skipped.
+// Comic Vine allows 200 requests per hour per resource and blocks bursts, so: one at a time, cached,
+// and only after Wikipedia (which handles most famous comics) found nothing.
+interface CVVolume { name: string; start_year: string | null; site_detail_url: string; deck: string | null
+  description: string | null; count_of_issues: number | null; publisher: { name: string } | null
+  image: { original_url?: string; medium_url?: string } | null }
+const cvCache = new Map<string, Verified | null>()
+let cvQueue: Promise<unknown> = Promise.resolve()
+async function comicVine(it: ToVerify): Promise<Verified | null> {
+  const key = process.env.COMICVINE_API_KEY
+  if (!key || it.format !== 'Comic') return null
+  const cacheKey = `${it.title}|${it.year ?? ''}`
+  if (cvCache.has(cacheKey)) return cvCache.get(cacheKey) ?? null
+  const run = cvQueue.then(async () => {
+    const url = `https://comicvine.gamespot.com/api/search/?api_key=${encodeURIComponent(key)}&format=json&resources=volume&limit=10&query=${encodeURIComponent(it.title)}`
+    const res = await fetch(url, { headers: { 'User-Agent': WIKI_UA }, signal: AbortSignal.timeout(8000) })
+    const json = (await res.json().catch(() => ({}))) as { status_code?: number; error?: string; results?: CVVolume[] }
+    if (json.status_code !== 1) { console.warn(`[comicvine] ${json.error ?? res.status}`); return null }
+    let best: CVVolume | null = null
+    let bestScore = 0
+    for (const v of json.results ?? []) {
+      const name = nameScore([v.name], [it.title, it.original_title])
+      if (name === 0) continue
+      const y = Number(v.start_year)
+      // Prefer the main run: the right year, then more issues (not a one-shot with the same name).
+      const score = name + (it.year && y ? (Math.abs(it.year - y) <= 1 ? 1 : -1) : 0) + Math.min(1, (v.count_of_issues ?? 0) / 50)
+      if (score > bestScore) { best = v; bestScore = score }
+    }
+    return best && {
+      source: 'Comic Vine' as const, url: best.site_detail_url,
+      title: best.publisher ? `${best.name} (${best.publisher.name})` : best.name,
+      image: best.image?.original_url ?? best.image?.medium_url ?? null,
+      year: Number(best.start_year) || null,
+      summary: clip(best.deck || best.description),
+    }
+  })
+  cvQueue = run.catch(() => null)
+  const v = await run
+  if (cvCache.size > 500) cvCache.clear()
+  cvCache.set(cacheKey, v)
+  return v
+}

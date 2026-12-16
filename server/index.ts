@@ -68,25 +68,21 @@ app.post('/api/identify', async (req, res) => {
     const hits = (await worksForCharacters(ai.character_names ?? []).catch(() => []))
       .filter((h) => !ruledOut.some((x) => sameWork([x], h.names)))
     if (hits.length) timings.push(`characters ${((Date.now() - tc) / 1000).toFixed(1)}s`)
-    for (const h of hits.reverse()) {
-      const note = `AniList lists ${h.character} as a character in this series.`
+    for (const h of [...hits].reverse()) {
+      const note = `${h.source} lists ${h.character} as a character in this series.`
       const i = candidates.findIndex((c) => sameWork([c.title, c.original_title], h.names))
+      // strong: raise or add at 90%. support: raise an agreeing guess to 80%, or add at 55%.
+      // ambiguous: only raise an agreeing guess (never add a series on a shared name).
+      if (h.strength === 'ambiguous' && i < 0) continue
+      const conf = h.strength === 'strong' ? 90 : i >= 0 ? 80 : 55
       const match = i >= 0
-        ? { ...candidates[i], confidence: Math.max(candidates[i].confidence, 90), why: `${note} ${candidates[i].why}` }
+        ? { ...candidates[i], confidence: Math.max(candidates[i].confidence, conf), why: `${note} ${candidates[i].why}` }
         : { title: h.title, original_title: h.original_title, format: h.format as (typeof candidates)[number]['format'],
-            year: h.year, confidence: 90, summary: '', why: note, mismatches: '', connections: [], lore_tip: '' }
+            year: h.year, confidence: conf, summary: '', why: note, mismatches: '', connections: [], lore_tip: '' }
       candidates = [match, ...candidates.filter((_, k) => k !== i)]
     }
-    if (hits.length) {
-      candidates = candidates.map((c) => hits.some((h) => sameWork([c.title, c.original_title], h.names)) ? c : {
-        ...c,
-        confidence: Math.min(c.confidence, 50),
-        mismatches: [c.mismatches, `AniList links ${hits.map((h) => `${h.character} to ${h.title}`).join(', ')}, not this work.`].filter(Boolean).join(' '),
-      }).slice(0, MAX_CANDIDATES)
-    }
-
-    // Best first: the AI doesn't always order its own list (it once put 45% above 92%).
-    candidates = candidates.sort((a, b) => b.confidence - a.confidence)
+    // Best first (the AI once put 45% above 92%), then keep room for one character-based extra option.
+    candidates = candidates.sort((a, b) => b.confidence - a.confidence).slice(0, MAX_CANDIDATES + 1)
 
     // Verify candidates AND their connections in one pass: flatten, check, then regroup.
     const flat = candidates.flatMap((c) => [c, ...c.connections])

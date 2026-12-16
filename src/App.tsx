@@ -26,7 +26,7 @@ const EXAMPLES = [
 ]
 
 interface Verified {
-  source: 'AniList' | 'MyAnimeList' | 'Wikipedia' | 'VNDB'
+  source: 'AniList' | 'MyAnimeList' | 'MangaUpdates' | 'Comic Vine' | 'Wikipedia' | 'VNDB'
   url: string
   title: string
   image: string | null

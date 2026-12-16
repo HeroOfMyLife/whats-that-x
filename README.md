@@ -49,6 +49,9 @@ Give the server an AI key. Copy `.env.example` to `.env` and fill in **one** of:
 Optional, free: `MAL_CLIENT_ID` from [myanimelist.net/apiconfig](https://myanimelist.net/apiconfig)
 lets the app check MyAnimeList for titles AniList doesn't have.
 
+Optional, free (non-commercial): `COMICVINE_API_KEY` from [comicvine.gamespot.com/api](https://comicvine.gamespot.com/api/)
+lets the app check Western comics that have no English Wikipedia page, with their covers.
+
 Optional: `MAX_CANDIDATES` (1–5, default 3) sets how many guesses the AI may return.
 
 Recommended: `CONTACT_URL` (e.g. your GitHub repo URL). Wikipedia gives anonymous apps with no contact
@@ -79,7 +82,8 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
 | React UI (describe, screenshot, filters, results, refine loop) | `src/App.tsx` |
 | API server (validation, error handling) | `server/index.ts` |
 | AI prompt + structured output schema (Claude or Gemini), trace.moe | `server/identify.ts` |
-| Verification: AniList, MyAnimeList, Wikipedia + Steam, VNDB | `server/verify.ts` |
+| Verification: AniList, MyAnimeList, MangaUpdates, Comic Vine, Wikipedia + Steam, VNDB | `server/verify.ts` |
+| Character lookup: AniList, then Kitsu | `server/verify.ts` (`worksForCharacters`) |
 | End-to-end smoke test (26 cases) | `scripts/smoke-test.mjs` |
 
 - The AI (**Claude Opus 5.5**, or **Gemini** on the free tier) returns **structured JSON** from one
@@ -87,7 +91,13 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
 - Candidates **and** their connections are verified in one pass: one batched AniList GraphQL request
   plus parallel Wikipedia/Steam/VNDB lookups. Every source is free and needs no key.
 - A search result is only accepted if its **name matches** (scored on title, country of origin and year),
-  so a wrong cover is never shown. Anything AniList misses falls back to MyAnimeList, then Wikipedia.
+  so a wrong cover is never shown. Anything AniList misses falls back to MyAnimeList, then **MangaUpdates**
+  (the most complete list of manhua, manhwa and Asian web novels; free, no key), then Wikipedia. Western comics
+  go Wikipedia, then **Comic Vine** (if a key is set).
+- **Character names** the user typed are looked up on AniList, then on Kitsu for names AniList lacks. A
+  name only one AniList character has adds or raises that series to 90%; a Kitsu match raises an agreeing
+  guess or adds the series as an extra option; a name several characters share can only raise a guess the AI
+  already made. Character matches never push the AI's own guesses down, because names repeat across series.
 - Steam only supplies game cover art (4-second limit). If it's slow or down, the game stays verified and
   uses Wikipedia's image.
 - Wikipedia lookups follow its rate-limit rules: each lookup is one request (exact page names like
@@ -181,6 +191,19 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
   Fixed: AniList answers are cached, a short Retry-After is waited out, a long one pauses AniList calls, and a title
   that couldn't be checked now says "couldn't check right now" instead of looking fake. Also fixed: the AI once listed
   a 45% guess above a 92% one, so results are now sorted by confidence.
+- **More sources for niche titles (follow-up to user test 1):**
+  - **MangaUpdates** (free, no key) now checks manhua, manhwa, novels and manga that AniList lacks. Before:
+    *Dragon Marked War God* showed "not verified". After: verified with cover and synopsis. A made-up web novel
+    and *Supreme Magus* (an English-original web novel MangaUpdates doesn't list) are still correctly rejected.
+  - **Second character lookup:** Jikan (MyAnimeList's characters) timed out on every request, so **Kitsu** is used.
+    It knows *Bebe* (Coiling Dragon's companion mouse) and *Yao Lao* (Battle Through the Heavens). Testing caught
+    two traps: AniList's only "Fang Yuan" is from *The Ravages of Time*, not *Reverend Insanity*, and "Bebe" is also
+    a Madoka character's nickname. So a character match never pushes the AI's own guesses down, and a name several
+    characters share can only raise a guess the AI already made.
+  - **Comic Vine** (free key) is wired in for Western comics Wikipedia doesn't cover; without a key it is skipped.
+  - Retest: 8 Coiling Dragon searches (the six above, plus the companion mouse and the ghost in the ring): every
+    card verified, Coiling Dragon found in 6 of 8 on a normal search and the other 2 with "Search deeper".
+    Smoke test 26/26.
 
 ## Known limitations
 
@@ -195,7 +218,8 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
 ## Credits
 
 - [Claude API](https://platform.claude.com) by Anthropic or [Gemini API](https://ai.google.dev) by Google for candidate suggestions and image reading
-- [AniList API](https://anilist.co), [MyAnimeList API](https://myanimelist.net/apiconfig/references/api/v2), [VNDB API](https://vndb.org), Wikipedia and the Steam store search for
+- [AniList API](https://anilist.co), [MyAnimeList API](https://myanimelist.net/apiconfig/references/api/v2), [MangaUpdates API](https://api.mangaupdates.com),
+  [Kitsu API](https://kitsu.docs.apiary.io), [Comic Vine API](https://comicvine.gamespot.com/api/), [VNDB API](https://vndb.org), Wikipedia and the Steam store search for
   verification, synopses and cover art (all art and text belong to their publishers and authors)
 - [trace.moe](https://trace.moe) for anime scene search
 - React, Vite, Express, Zod. Scaffolding assisted by Claude Code.
