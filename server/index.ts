@@ -1,8 +1,8 @@
 import express from 'express'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { askAI, activeProvider, AIError, traceMoe, FORMATS, GENRES, type IdentifyInput } from './identify'
-import { verifyAll } from './verify'
+import { askAI, activeProvider, AIError, traceMoe, FORMATS, GENRES, MAX_CANDIDATES, type IdentifyInput } from './identify'
+import { verifyAll, worksForCharacters, sameWork } from './verify'
 
 const app = express()
 app.use(express.json({ limit: '8mb' })) // screenshots arrive as base64
@@ -10,7 +10,7 @@ app.use(express.json({ limit: '8mb' })) // screenshots arrive as base64
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
 
 app.post('/api/identify', async (req, res) => {
-  const { description = '', formats = [], genres = [], exclude = [], image } = req.body ?? {}
+  const { description = '', formats = [], genres = [], exclude = [], image, deep = false } = req.body ?? {}
   if (typeof description !== 'string' || (!description.trim() && !image)) {
     return res.status(400).json({ error: 'Describe what you remember, or add a screenshot.' })
   }
@@ -31,6 +31,7 @@ app.post('/api/identify', async (req, res) => {
     genres: (Array.isArray(genres) ? genres : []).filter((g) => (GENRES as readonly string[]).includes(g)),
     exclude: (exclude as string[]).slice(0, 30).map(String),
     image: img,
+    deep: deep === true,
   }
 
   // The AI and trace.moe run in parallel and fail independently: an anime frame still
@@ -58,22 +59,51 @@ app.post('/api/identify', async (req, res) => {
 
   try {
     const ai = aiResult.value
+    let candidates = ai.candidates.map((c) => ({ ...c, connections: c.connections.slice(0, 4) }))
+
+    // Character names the user typed are checked on AniList, not taken from the AI's memory:
+    // an exact match puts that series first, and a different AI guess is marked down.
+    const tc = Date.now()
+    const ruledOut = input.exclude ?? []
+    const hits = (await worksForCharacters(ai.character_names ?? []).catch(() => []))
+      .filter((h) => !ruledOut.some((x) => sameWork([x], h.names)))
+    if (hits.length) timings.push(`characters ${((Date.now() - tc) / 1000).toFixed(1)}s`)
+    for (const h of hits.reverse()) {
+      const note = `AniList lists ${h.character} as a character in this series.`
+      const i = candidates.findIndex((c) => sameWork([c.title, c.original_title], h.names))
+      const match = i >= 0
+        ? { ...candidates[i], confidence: Math.max(candidates[i].confidence, 90), why: `${note} ${candidates[i].why}` }
+        : { title: h.title, original_title: h.original_title, format: h.format as (typeof candidates)[number]['format'],
+            year: h.year, confidence: 90, summary: '', why: note, mismatches: '', connections: [], lore_tip: '' }
+      candidates = [match, ...candidates.filter((_, k) => k !== i)]
+    }
+    if (hits.length) {
+      candidates = candidates.map((c) => hits.some((h) => sameWork([c.title, c.original_title], h.names)) ? c : {
+        ...c,
+        confidence: Math.min(c.confidence, 50),
+        mismatches: [c.mismatches, `AniList links ${hits.map((h) => `${h.character} to ${h.title}`).join(', ')}, not this work.`].filter(Boolean).join(' '),
+      }).slice(0, MAX_CANDIDATES)
+    }
+
+    // Best first: the AI doesn't always order its own list (it once put 45% above 92%).
+    candidates = candidates.sort((a, b) => b.confidence - a.confidence)
+
     // Verify candidates AND their connections in one pass: flatten, check, then regroup.
-    const candidates = ai.candidates.map((c) => ({ ...c, connections: c.connections.slice(0, 4) }))
     const flat = candidates.flatMap((c) => [c, ...c.connections])
     const tv = Date.now()
     const checked = await verifyAll(flat).catch(() => flat.map(() => null))
     timings.push(`verify ${flat.length} titles ${((Date.now() - tv) / 1000).toFixed(1)}s`)
     console.log(`[search] ${img ? 'image' : 'text'} | ${timings.join(' | ')} | total ${((Date.now() - t0) / 1000).toFixed(1)}s`)
     let k = 0
+    const check = (v: (typeof checked)[number]) => v === 'busy' ? { verified: null, checkBusy: true } : { verified: v }
     res.json({
       scene,
       followUp: ai.follow_up_question || null,
       provider: activeProvider(),
       candidates: candidates.map((c) => ({
         ...c,
-        verified: checked[k++],
-        connections: c.connections.map((x) => ({ ...x, verified: checked[k++] })),
+        ...check(checked[k++]),
+        connections: c.connections.map((x) => ({ ...x, ...check(checked[k++]) })),
       })),
     })
   } catch (err) {

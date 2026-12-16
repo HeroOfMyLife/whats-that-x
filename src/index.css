@@ -234,3 +234,11 @@ footer { margin-top: 32px; text-align: center; color: var(--muted); font-size: 1
   .who { flex-direction: column; gap: 6px; }
   .who-char { width: 120px; height: 135px; }
 }
+
+/* "Search deeper" offer under the results */
+.deeper {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  margin-top: 14px; padding: 12px 14px; border: 1px dashed var(--frame); border-radius: 10px; background: var(--inset);
+}
+.deeper span { color: var(--muted); font-size: .92rem; }
+.deeper b { color: var(--text); }

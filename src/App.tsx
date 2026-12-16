@@ -48,6 +48,7 @@ interface Candidate {
   connections: Connection[]
   lore_tip: string
   verified: Verified | null
+  checkBusy?: boolean // the database was rate-limited, so it is unknown, not fake
 }
 interface Scene { anilistId: number; title: string; episode: number | null; at: number; similarity: number; preview: string }
 interface Result { scene: Scene | null; followUp: string | null; candidates: Candidate[]; aiError?: string; provider?: 'claude' | 'gemini' }
@@ -64,8 +65,9 @@ export default function App() {
   const [result, setResult] = useState<Result | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [deepDone, setDeepDone] = useState(false) // the last results came from "Search deeper"
 
-  async function identify(opts: { desc?: string; excl?: string[] } = {}) {
+  async function identify(opts: { desc?: string; excl?: string[]; deep?: boolean } = {}) {
     const desc = opts.desc ?? description
     const excl = opts.excl ?? exclude
     if (!desc.trim() && !image) return
@@ -74,11 +76,12 @@ export default function App() {
       const res = await fetch('/api/identify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ description: desc, formats, genres, exclude: excl, image }),
+        body: JSON.stringify({ description: desc, formats, genres, exclude: excl, image, deep: opts.deep === true }),
       })
       const json = await res.json().catch(() => ({ error: "The What's That X server is not running. Start it with npm run dev." }))
       if (!res.ok || json.error) throw new Error(json.error ?? `Error ${res.status}`)
       setResult(json)
+      setDeepDone(opts.deep === true)
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -266,7 +269,9 @@ export default function App() {
                           {v.links?.map((l) => (
                             <a key={l.label} className="also" href={l.url} target="_blank" rel="noreferrer">{l.label} ↗</a>
                           ))}</>
-                      : <span className="unverified">Couldn't verify this title. Double-check it.</span>}
+                      : c.checkBusy
+                        ? <span className="unverified">Couldn't check this title right now (the database is busy). Try again in a minute.</span>
+                        : <span className="unverified">Couldn't verify this title. Double-check it.</span>}
                     <button className="link" onClick={() => notIt(c)} disabled={loading}>Not it, try again</button>
                   </div>
                 </div>
@@ -274,6 +279,12 @@ export default function App() {
             )
           })}
           {exclude.length > 0 && <p className="muted small">Ruled out: {exclude.join(', ')}</p>}
+          {result.provider === 'gemini' && !deepDone && (
+            <div className="deeper">
+              <span><b>None of these?</b> The AI can think it through more carefully. It finds more niche titles (side characters, abilities, older web novels), but takes about 20 seconds.</span>
+              <button className="btn" onClick={() => identify({ deep: true })} disabled={loading}>Search deeper</button>
+            </div>
+          )}
         </section>
       )}
 

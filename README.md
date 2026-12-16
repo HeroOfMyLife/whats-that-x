@@ -157,8 +157,30 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
 - **Smoke test** (`npm run test:smoke`, 26 cases: one per format, format filter, "Not it", vague input,
   gibberish, prompt injection, lore connections, input validation): **20/20 passed** on Gemini
   Flash-Lite, 4–40s per search. A later run caught the Steam bug above (19/20); after the fix, both game cases pass.
-- **User test 1:** (who, what they searched for, did the right title show up, what confused them)
-- **What changed after it:** …
+- **User test 1 (a friend, niche web novels):** they searched for *Hell's Paradise* and *Coiling Dragon* six ways
+  each: a companion character's description, the companion's ability, the companion's name, the main character's
+  description, the MC's ability, and the MC's name. Hell's Paradise was found every time; Coiling Dragon only from the
+  MC's name. Reproducing it showed the database checks were fine; the AI simply didn't know the series well:
+  it named the wrong series for the companion and abilities, answered "Doehring Cowart" (the companion's name) with
+  *The Legendary Moonlight Sculptor* at **95%**, and gave only **one** guess even when it was 40% sure.
+- **What changed after it:**
+  - **Character names are checked, not guessed.** The AI now reports any character names the user typed, and the
+    server looks them up in AniList's character database. An exact match puts that series first (marked "AniList lists
+    *X* as a character in this series"), and any other guess is marked down. Loose matches are rejected, because
+    AniList's search for "Bebe" returns three unrelated characters.
+  - **More guesses when unsure:** below 70% confidence the AI must give 3 different candidates, and it may not match
+    on a character name it doesn't recognise.
+  - **"Search deeper":** first tried a larger model (gemini-3.8-flash). It found Coiling Dragon from the companion's
+    name at 100%, but took ~40s and its free quota ran out *for the day* after a few searches, so it couldn't serve
+    real users. Then tested the default model with high thinking: it found Coiling Dragon in all 3 searches that still
+    missed (90-95%, 12-21s) on the normal quota. That is now the "Search deeper" button under the results.
+  - **Results:** the same six searches now include Coiling Dragon in 4 of 6 on a normal search (was 2 of 6), and the
+    other 2 are found with "Search deeper". The full 26-case smoke test still passes (26/26).
+- **Bug found while retesting (AniList rate limit):** six searches in a row showed real series as "not verified".
+  AniList was in a reduced mode (30 requests a minute) and a rate-limit reply was silently treated as "not found".
+  Fixed: AniList answers are cached, a short Retry-After is waited out, a long one pauses AniList calls, and a title
+  that couldn't be checked now says "couldn't check right now" instead of looking fake. Also fixed: the AI once listed
+  a 45% guess above a 92% one, so results are now sorted by confidence.
 
 ## Known limitations
 

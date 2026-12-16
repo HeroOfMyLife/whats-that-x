@@ -57,6 +57,9 @@ const Candidate = z.object({
 
 const Result = z.object({
   candidates: z.array(Candidate).describe(`Up to ${MAX_CANDIDATES} candidates, best first`),
+  character_names: z.array(z.string()).describe(
+    'Character names the USER wrote in their description, copied exactly as typed (never names you add yourself), or empty',
+  ),
   follow_up_question: z.string().describe(
     'If confidence is low, ONE short question whose answer would best narrow it down; else empty string',
   ),
@@ -73,6 +76,8 @@ Users remember fragments: a scene, a character's look, a boss fight, a plot twis
 - For a screenshot: use the art style, character designs, outfits, logos and any visible text. If a "scene search hint" is given, treat it as strong evidence but check that it fits the image.
 - lore_tip: practical order to experience the franchise for the full story (e.g. "Play the game first; the anime skips the true route"). Empty if there is nothing useful to say.
 - confidence must be honest: a single vague detail should not score above 50.
+- If the user names a character you do not clearly recognise, do NOT match on the name's sound or style: keep confidence at 40 or below.
+- When your best candidate is below 70 confidence, give ${MAX_CANDIDATES} DIFFERENT candidates (not just one), so the user can pick.
 - Respect the user's format filter if given; respect the exclude list.
 - Ask a follow_up_question only when the top candidate is below 70 confidence.`
 
@@ -83,6 +88,7 @@ export interface IdentifyInput {
   exclude?: string[]
   image?: { mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string } // base64
   sceneHint?: SceneMatch | null // trace.moe's best guess for the screenshot, even if not certain
+  deep?: boolean // "Search deeper": use the larger, slower model
 }
 
 function buildPrompt(input: IdentifyInput) {
@@ -114,7 +120,7 @@ export function activeProvider(): Provider | null {
 export async function askAI(input: IdentifyInput): Promise<z.infer<typeof Result>> {
   const provider = activeProvider()
   if (!provider) throw new AIError('No AI key on the server. Add GEMINI_API_KEY (free) or ANTHROPIC_API_KEY to .env. See README > Setup.', 500)
-  const raw = provider === 'claude' ? await askClaude(input) : await askGemini(input)
+  const raw = provider === 'claude' ? await askClaude(input) : await askGemini(input, input.deep)
   return { ...raw, candidates: raw.candidates.slice(0, MAX_CANDIDATES) }
 }
 
@@ -153,9 +159,17 @@ async function askClaude(input: IdentifyInput) {
 // Model is configurable because free-tier model names change; pick one in Google AI Studio.
 // gemini-3.5-flash-lite: answered in ~5s on a new free key (Dec 2026); bigger models stalled or returned 503 "high demand".
 const GEMINI_MODEL = () => process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
+// "Search deeper": the same model with high thinking. In a user test (Coiling Dragon described by a
+// side character or an ability) low thinking missed 3 of 6 searches; high thinking found all 3 at
+// 90-95% in 12-21s. gemini-3.8-flash also found them but took ~40s and its free quota ran out for
+// the day after a few searches. High thinking is ~2-3x slower, so it runs only when asked.
+const GEMINI_DEEP_MODEL = () => process.env.GEMINI_DEEP_MODEL || GEMINI_MODEL()
+const GEMINI_DEEP_THINKING = () => process.env.GEMINI_DEEP_THINKING || 'high'
 let gemini: GoogleGenAI | null = null
 
-async function askGemini(input: IdentifyInput) {
+async function askGemini(input: IdentifyInput, deep = false) {
+  const model = deep ? GEMINI_DEEP_MODEL() : GEMINI_MODEL()
+  const limit = deep ? 90_000 : 60_000
   gemini ??= new GoogleGenAI({}) // reads GEMINI_API_KEY
   const parts: ({ type: 'text'; text: string } | { type: 'image'; data: string; mime_type: string })[] = [
     { type: 'text', text: buildPrompt(input) },
@@ -164,29 +178,31 @@ async function askGemini(input: IdentifyInput) {
 
   let text: string | undefined
   try {
-    // Some models can take minutes (or never answer) on the free tier: give up after 60s.
+    // Some models can take minutes (or never answer) on the free tier: give up after 60s (90s when deep).
     const interaction = await Promise.race([
       gemini.interactions.create({
-        model: GEMINI_MODEL(),
+        model: model,
         system_instruction: SYSTEM,
         input: parts,
         response_format: { type: 'text', mime_type: 'application/json', schema: z.toJSONSchema(Result) },
         // Thinking is most of the wait on Flash-Lite; see README > Testing for the measured trade-off.
-        generation_config: { thinking_level: process.env.GEMINI_THINKING || 'low' },
-      }),
+        generation_config: { thinking_level: deep ? GEMINI_DEEP_THINKING() : process.env.GEMINI_THINKING || 'low' },
+      // The SDK's automatic retries turned a used-up quota into a ~40s wait ending in an error.
+      // Fail fast for deep searches (the user is already waiting longer).
+      }, deep ? { maxRetries: 0 } : undefined),
       new Promise<never>((_, reject) => setTimeout(() => reject(new AIError(
-        `Gemini model "${GEMINI_MODEL()}" took over 60 seconds. Try a faster model (e.g. a Flash model) in GEMINI_MODEL.`, 504)), 60_000)),
+        `Gemini model "${model}" took over ${limit / 1000} seconds. Try a faster model (e.g. a Flash model) in GEMINI_MODEL.`, 504)), limit)),
     ])
     text = interaction.output_text ?? undefined
   } catch (err) {
     if (err instanceof AIError) throw err // our own timeout: keep its message
     const status = (err as { status?: number }).status
     if (status === 400 || status === 401 || status === 403) {
-      throw new AIError(`Gemini rejected the request (${status}). Check GEMINI_API_KEY, and that GEMINI_MODEL "${GEMINI_MODEL()}" is available to your key in Google AI Studio.`, 500)
+      throw new AIError(`Gemini rejected the request (${status}). Check GEMINI_API_KEY, and that GEMINI_MODEL "${model}" is available to your key in Google AI Studio.`, 500)
     }
-    if (status === 404) throw new AIError(`Gemini model "${GEMINI_MODEL()}" not found. Set GEMINI_MODEL in .env to a model listed in Google AI Studio.`, 500)
-    if (status === 429) throw new AIError('Gemini free-tier limit reached. Wait a minute and try again.', 429)
-    if (status === 503) throw new AIError(`Gemini model "${GEMINI_MODEL()}" is overloaded right now. Try again shortly, or set GEMINI_MODEL to another model.`, 503)
+    if (status === 404) throw new AIError(`Gemini model "${model}" not found. Set GEMINI_MODEL in .env to a model listed in Google AI Studio.`, 500)
+    if (status === 429) throw new AIError(deep ? 'The deeper search has used up its free quota for now. Try again in a few minutes.' : 'Gemini free-tier limit reached. Wait a minute and try again.', 429)
+    if (status === 503) throw new AIError(`Gemini model "${model}" is overloaded right now. Try again shortly, or set GEMINI_MODEL to another model.`, 503)
     if (status) throw new AIError(`Gemini API error (${status}).`)
     throw err
   }

@@ -30,18 +30,21 @@ export function sourceFor(format: string): 'anilist' | 'game' | 'vn' | 'wiki' {
   return 'anilist'
 }
 
-export async function verifyAll(items: ToVerify[]): Promise<(Verified | null)[]> {
-  const out: (Verified | null)[] = items.map(() => null)
+// 'busy' = AniList was rate-limited and no other source found it: unknown, NOT "not real".
+export async function verifyAll(items: ToVerify[]): Promise<(Verified | null | 'busy')[]> {
+  const out: (Verified | null | 'busy')[] = items.map(() => null)
+  let anilistBusy = false
   const anilistIdx = items.map((it, i) => (sourceFor(it.format) === 'anilist' ? i : -1)).filter((i) => i >= 0)
 
   await Promise.all([
     aniList(anilistIdx.map((i) => items[i]))
       .then((hits) => hits.forEach((h, k) => { out[anilistIdx[k]] = h }))
-      .catch(() => {})
+      .catch((err) => { if (err instanceof AniListBusy) anilistBusy = true })
       // No good AniList match? Try MyAnimeList, then Wikipedia.
       .then(() => Promise.all(anilistIdx.filter((i) => !out[i]).map(async (i) => {
         out[i] = await myAnimeList(items[i]).catch(() => null)
           ?? await wikipediaWork(items[i]).catch(() => null)
+          ?? (anilistBusy ? 'busy' : null)
       }))),
     ...items.map(async (it, i) => {
       const kind = sourceFor(it.format)
@@ -108,8 +111,36 @@ interface AniListMedia {
   description: string | null
 }
 
-async function aniList(items: ToVerify[]): Promise<(Verified | null)[]> {
-  if (items.length === 0) return []
+// AniList allows 90 requests a minute (30 while it is in "degraded" mode, as in Dec 2026), and a
+// search's batched query counts as heavy. In testing, six searches in a row hit the limit and real
+// series showed as "not verified". So: answers are cached, a short Retry-After is waited out once,
+// a long one pauses AniList calls, and a rate-limited title is reported as "busy", not "not found".
+export class AniListBusy extends Error {}
+let anilistPausedUntil = 0
+async function aniListPost(query: string, variables: Record<string, string>) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const wait = anilistPausedUntil - Date.now()
+    if (wait > 8000) throw new AniListBusy()
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+    const res = await fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(8000),
+    })
+    if (res.status !== 429) return res.json().catch(() => ({}))
+    const retry = Number(res.headers.get('retry-after')) || 60
+    anilistPausedUntil = Date.now() + Math.max(retry, 2) * 1000
+    console.warn(`[anilist] rate limited, pausing ${retry}s`)
+  }
+  throw new AniListBusy()
+}
+const anilistCache = new Map<string, Verified | null>()
+const cacheKey = (it: ToVerify) => `${ANIME_FORMATS.includes(it.format) ? 'A' : 'M'}|${it.format}|${it.title}|${it.original_title ?? ''}|${it.year ?? ''}`
+
+async function aniList(all: ToVerify[]): Promise<(Verified | null)[]> {
+  const items = all.filter((it) => !anilistCache.has(cacheKey(it)))
+  if (items.length === 0) return all.map((it) => anilistCache.get(cacheKey(it)) ?? null)
   // Search strings go in as GraphQL variables (they come from model output).
   // Page(...), not Media(): one Media() miss makes AniList null out EVERY alias.
   // Each title is searched by its original AND English name (AI romanizations vary),
@@ -126,15 +157,11 @@ async function aniList(items: ToVerify[]): Promise<(Verified | null)[]> {
       startDate { year } countryOfOrigin description(asHtml: false) } }`
   })
   const variables = Object.fromEntries(queries.map((x) => [x.alias, x.q]))
-  const res = await fetch('https://graphql.anilist.co', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ query: `query (${varDefs}) { ${parts.join('\n')} }`, variables }),
-  })
-  const json = await res.json().catch(() => ({}))
-  const data = (json.data ?? {}) as Record<string, { media: AniListMedia[] } | null>
+  const json = await aniListPost(`query (${varDefs}) { ${parts.join('\n')} }`, variables)
+  if (!json.data) throw new AniListBusy() // an error reply is "couldn't check", not "doesn't exist"
+  const data = json.data as Record<string, { media: AniListMedia[] } | null>
 
-  return items.map((it, i) => {
+  const found = items.map((it, i): Verified | null => {
     const pool = [...(data[`o${i}`]?.media ?? []), ...(data[`e${i}`]?.media ?? [])]
     const m = bestAniList(pool, it)
     if (!m) return null
@@ -149,6 +176,9 @@ async function aniList(items: ToVerify[]): Promise<(Verified | null)[]> {
       ],
     }
   })
+  if (anilistCache.size > 500) anilistCache.clear()
+  items.forEach((it, i) => anilistCache.set(cacheKey(it), found[i]))
+  return all.map((it) => anilistCache.get(cacheKey(it)) ?? null)
 }
 
 function bestAniList(pool: AniListMedia[], it: ToVerify): AniListMedia | null {
@@ -374,3 +404,68 @@ async function visualNovel(it: ToVerify): Promise<Verified | null> {
     summary: clip(vn.description?.replace(/\[\/?[a-z][^\]]*\]/gi, '')), // strip VNDB's [url=...] markup
   }
 }
+
+// ---------- Character names -> their series (AniList character search) ----------
+// Added after a user test: the AI matched the side character "Doehring Cowart" to the wrong
+// series at 95%, and only found Coiling Dragon from the main character's name. A character
+// name the user typed is a hard fact we can check instead of trusting the AI's memory.
+export interface CharacterHit {
+  character: string // the name as AniList spells it
+  title: string
+  original_title: string
+  names: string[] // every title of the series, for matching against AI candidates
+  format: string
+  year: number
+}
+
+const ANILIST_FORMAT = (format: string | null, country: string | null): string | null => {
+  const c = country ?? 'JP'
+  if (!format) return null
+  if (['TV', 'TV_SHORT', 'MOVIE', 'SPECIAL', 'OVA', 'ONA'].includes(format)) return c === 'CN' || c === 'TW' ? 'Donghua' : c === 'KR' ? 'Aeni' : 'Anime'
+  if (format === 'MANGA' || format === 'ONE_SHOT') return c === 'CN' || c === 'TW' ? 'Manhua' : c === 'KR' ? 'Manhwa' : c === 'FR' ? 'Manfra' : 'Manga'
+  if (format === 'NOVEL') return c === 'JP' ? 'Light Novel' : 'Web Novel'
+  return null
+}
+
+interface AniListCharacter {
+  name: { full: string | null; native: string | null; alternative: (string | null)[] }
+  media: { nodes: { format: string | null; countryOfOrigin: string | null; startDate: { year: number | null }; synonyms: string[];
+    title: { english: string | null; romaji: string | null; native: string | null } }[] }
+}
+
+export async function worksForCharacters(names: string[]): Promise<CharacterHit[]> {
+  // Only real names: 3+ letters, at most 3 of them per search.
+  const wanted = [...new Set(names.map((n) => n.trim()).filter((n) => norm(n).length >= 3))].slice(0, 3)
+  if (wanted.length === 0) return []
+  const varDefs = wanted.map((_, i) => `$c${i}: String`).join(', ')
+  const parts = wanted.map((_, i) => `c${i}: Page(perPage: 6) { characters(search: $c${i}) {
+    name { full native alternative }
+    media(perPage: 4, sort: POPULARITY_DESC) { nodes { format countryOfOrigin startDate { year } synonyms title { english romaji native } } } } }`)
+  const json = await aniListPost(`query (${varDefs}) { ${parts.join('\n')} }`, Object.fromEntries(wanted.map((n, i) => [`c${i}`, n])))
+  const hits: CharacterHit[] = []
+  wanted.forEach((typed, i) => {
+    const chars: AniListCharacter[] = json.data?.[`c${i}`]?.characters ?? []
+    const t = norm(typed)
+    const fullNames = (c: AniListCharacter) => [c.name.full, c.name.native, ...c.name.alternative].filter(Boolean) as string[]
+    // Exact name (in either name order, e.g. "Baruch Linley"), or a single typed name ("Gabimaru", "Linley")
+    // that is one part of exactly one character's name. Loose matches are rejected: AniList's search for
+    // "Bebe" returns three unrelated characters.
+    const exact = chars.filter((c) => fullNames(c).some((n) => norm(n) === t || norm(n.split(/\s+/).reverse().join(' ')) === t))
+    const partial = chars.filter((c) => fullNames(c).some((n) => n.split(/\s+/).some((p) => norm(p) === t)))
+    const match = exact[0] ?? (!/\s/.test(typed.trim()) && partial.length === 1 ? partial[0] : null)
+    const m = match?.media.nodes[0]
+    const format = m && ANILIST_FORMAT(m.format, m.countryOfOrigin)
+    if (!match || !m || !format) return
+    hits.push({
+      character: match.name.full ?? typed,
+      title: m.title.english || m.title.romaji || '',
+      original_title: m.title.romaji || '',
+      names: [m.title.english, m.title.romaji, m.title.native, ...m.synonyms].filter(Boolean) as string[],
+      format,
+      year: m.startDate.year ?? 0,
+    })
+  })
+  return hits
+}
+
+export const sameWork = (a: string[], b: string[]) => nameScore(a, b) >= 2
