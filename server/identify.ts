@@ -106,7 +106,7 @@ export class AIError extends Error {
   constructor(message: string, public status = 502) { super(message) }
 }
 
-export type Provider = 'claude' | 'gemini'
+export type Provider = 'claude' | 'gemini' | 'backup'
 
 // Which AI answers: AI_PROVIDER if set, otherwise whichever key is present (Claude first).
 export function activeProvider(): Provider | null {
@@ -117,11 +117,57 @@ export function activeProvider(): Provider | null {
   return null
 }
 
-export async function askAI(input: IdentifyInput): Promise<z.infer<typeof Result>> {
+export async function askAI(input: IdentifyInput): Promise<z.infer<typeof Result> & { provider: Provider }> {
   const provider = activeProvider()
-  if (!provider) throw new AIError('No AI key on the server. Add GEMINI_API_KEY (free) or ANTHROPIC_API_KEY to .env. See README > Setup.', 500)
-  const raw = provider === 'claude' ? await askClaude(input) : await askGemini(input, input.deep)
-  return { ...raw, candidates: raw.candidates.slice(0, MAX_CANDIDATES) }
+  if (!provider && !backupConfigured()) throw new AIError('No AI key on the server. Add GEMINI_API_KEY (free) or ANTHROPIC_API_KEY to .env. See README > Setup.', 500)
+  let used: Provider = provider ?? 'backup'
+  let raw: z.infer<typeof Result>
+  try {
+    raw = provider === 'claude' ? await askClaude(input) : provider === 'gemini' ? await askGemini(input, input.deep) : await askBackup(input)
+  } catch (err) {
+    // Quota used up, overloaded or too slow: a free backup AI answers instead of showing an error.
+    if (!(provider && backupConfigured() && err instanceof AIError && [429, 503, 504].includes(err.status))) throw err
+    console.warn(`[ai] ${provider} unavailable (${err.status}), using the backup AI`)
+    raw = await askBackup(input)
+    used = 'backup'
+  }
+  return { ...raw, candidates: raw.candidates.slice(0, MAX_CANDIDATES), provider: used }
+}
+
+// ---------- Backup AI (free tier, any OpenAI-compatible service: Groq, OpenRouter, Mistral...) ----------
+// Used when the main AI's free quota runs out or it's overloaded. Text only: it doesn't see screenshots,
+// but still gets the description and trace.moe's scene hint.
+const BACKUP_URL = () => (process.env.BACKUP_AI_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '')
+export const backupConfigured = () => Boolean(process.env.BACKUP_AI_KEY && process.env.BACKUP_AI_MODEL)
+
+async function askBackup(input: IdentifyInput) {
+  const model = process.env.BACKUP_AI_MODEL!
+  let res: Response
+  try {
+    res = await fetch(`${BACKUP_URL()}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.BACKUP_AI_KEY}` },
+      body: JSON.stringify({
+        model,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: `${SYSTEM}\n\nReply with ONLY a JSON object that matches this JSON Schema:\n${JSON.stringify(z.toJSONSchema(Result))}` },
+          { role: 'user', content: buildPrompt(input) + (input.image ? '\n(The user also attached a screenshot you cannot see: rely on the description and any scene hint.)' : '') },
+        ],
+      }),
+      signal: AbortSignal.timeout(45_000),
+    })
+  } catch {
+    throw new AIError('The AI is busy right now. Try again in a minute.', 503)
+  }
+  if (res.status === 429) throw new AIError('The free AI quota is used up for now. Try again in a few minutes.', 429)
+  if (res.status === 401 || res.status === 403) throw new AIError('The backup AI rejected its key. Check BACKUP_AI_KEY.', 500)
+  if (res.status === 404 || res.status === 400) throw new AIError(`The backup AI rejected the request (${res.status}). Check BACKUP_AI_MODEL "${model}" and BACKUP_AI_URL.`, 500)
+  if (!res.ok) throw new AIError(`Backup AI error (${res.status}).`)
+  const json = await res.json().catch(() => null)
+  const parsed = Result.safeParse(safeJson(json?.choices?.[0]?.message?.content))
+  if (!parsed.success) throw new AIError('Could not read the model response. Try again.')
+  return parsed.data
 }
 
 // ---------- Claude ----------

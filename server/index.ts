@@ -1,10 +1,14 @@
 import express from 'express'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { askAI, activeProvider, AIError, traceMoe, FORMATS, GENRES, MAX_CANDIDATES, type IdentifyInput } from './identify'
+import { askAI, activeProvider, backupConfigured, AIError, traceMoe, FORMATS, GENRES, MAX_CANDIDATES, type IdentifyInput } from './identify'
 import { verifyAll, worksForCharacters, sameWork } from './verify'
+import { cacheKey, cacheGet, cacheSet, rateLimit } from './guard'
 
 const app = express()
+// Behind Render's proxy, the visitor's address is the first one in X-Forwarded-For. A visitor could fake it
+// to get around the rate limit, but trusting only the nearest hop could lump many real users together.
+app.set('trust proxy', true)
 app.use(express.json({ limit: '8mb' })) // screenshots arrive as base64
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
@@ -34,6 +38,19 @@ app.post('/api/identify', async (req, res) => {
     deep: deep === true,
   }
 
+  // Same search as recently? Send the saved answer: no AI call, and it doesn't count toward the limit.
+  const key = cacheKey({ ...input, image: img?.data })
+  const saved = cacheGet(key)
+  if (saved) {
+    console.log('[search] cached answer')
+    return res.json(saved)
+  }
+  const limited = rateLimit(req.ip ?? 'unknown')
+  if (limited) {
+    res.set('Retry-After', String(limited.retryAfter))
+    return res.status(429).json({ error: limited.message })
+  }
+
   // The AI and trace.moe run in parallel and fail independently: an anime frame still
   // gets its exact episode match from trace.moe (free, no key) even if the AI is down.
   // Per-stage timings, logged once per search: "[search] ai 7.1s | trace.moe 2.0s | verify 1.4s".
@@ -58,7 +75,7 @@ app.post('/api/identify', async (req, res) => {
   }
 
   try {
-    const ai = aiResult.value
+    const { provider, ...ai } = aiResult.value
     let candidates = ai.candidates.map((c) => ({ ...c, connections: c.connections.slice(0, 4) }))
 
     // Character names the user typed are checked on AniList, not taken from the AI's memory:
@@ -87,21 +104,24 @@ app.post('/api/identify', async (req, res) => {
     // Verify candidates AND their connections in one pass: flatten, check, then regroup.
     const flat = candidates.flatMap((c) => [c, ...c.connections])
     const tv = Date.now()
-    const checked = await verifyAll(flat).catch(() => flat.map(() => null))
+    const checked = await verifyAll(flat).catch(() => flat.map((): 'busy' => 'busy'))
     timings.push(`verify ${flat.length} titles ${((Date.now() - tv) / 1000).toFixed(1)}s`)
     console.log(`[search] ${img ? 'image' : 'text'} | ${timings.join(' | ')} | total ${((Date.now() - t0) / 1000).toFixed(1)}s`)
     let k = 0
     const check = (v: (typeof checked)[number]) => v === 'busy' ? { verified: null, checkBusy: true } : { verified: v }
-    res.json({
+    const body = {
       scene,
       followUp: ai.follow_up_question || null,
-      provider: activeProvider(),
+      provider,
       candidates: candidates.map((c) => ({
         ...c,
         ...check(checked[k++]),
         connections: c.connections.map((x) => ({ ...x, ...check(checked[k++]) })),
       })),
-    })
+    }
+    // Save it unless a database was too busy to check something (then the next try should re-check).
+    if (!checked.some((v) => v === 'busy')) cacheSet(key, body)
+    res.json(body)
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: 'Something went wrong. Try again.' })
@@ -119,4 +139,4 @@ if (PRODUCTION) {
   app.use((req, res, next) => (req.method === 'GET' && !req.path.startsWith('/api') ? res.sendFile(join(dist, 'index.html')) : next()))
 }
 const PORT = Number(process.env.API_PORT ?? (PRODUCTION ? process.env.PORT : undefined) ?? 8787)
-app.listen(PORT, () => console.log(`What's That X ${PRODUCTION ? 'app' : 'API'} on http://localhost:${PORT}`, '| AI:', activeProvider() ?? 'none (add a key)'))
+app.listen(PORT, () => console.log(`What's That X ${PRODUCTION ? 'app' : 'API'} on http://localhost:${PORT}`, '| AI:', activeProvider() ?? (backupConfigured() ? 'backup only' : 'none (add a key)'), activeProvider() && backupConfigured() ? '+ backup' : ''))

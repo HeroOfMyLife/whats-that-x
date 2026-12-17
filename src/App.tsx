@@ -51,7 +51,7 @@ interface Candidate {
   checkBusy?: boolean // the database was rate-limited, so it is unknown, not fake
 }
 interface Scene { anilistId: number; title: string; episode: number | null; at: number; similarity: number; preview: string }
-interface Result { scene: Scene | null; followUp: string | null; candidates: Candidate[]; aiError?: string; provider?: 'claude' | 'gemini' }
+interface Result { scene: Scene | null; followUp: string | null; candidates: Candidate[]; aiError?: string; provider?: 'claude' | 'gemini' | 'backup' }
 
 const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 
@@ -279,6 +279,9 @@ export default function App() {
             )
           })}
           {exclude.length > 0 && <p className="muted small">Ruled out: {exclude.join(', ')}</p>}
+          {result.provider === 'backup' && (
+            <p className="muted small">The main AI is busy, so a backup AI answered. If none of these fit, try again in a few minutes.</p>
+          )}
           {result.provider === 'gemini' && !deepDone && (
             <div className="deeper">
               <span><b>None of these?</b> The AI can think it through more carefully. It finds more niche titles (side characters, abilities, older web novels), but takes about 20 seconds.</span>
@@ -289,8 +292,8 @@ export default function App() {
       )}
 
       <footer>
-        Suggestions by Claude or Gemini · verified against <a href="https://anilist.co" target="_blank" rel="noreferrer">AniList</a>,{' '}
-        <a href="https://vndb.org" target="_blank" rel="noreferrer">VNDB</a>, MyAnimeList, Wikipedia and Steam ·
+        Suggestions by AI · verified against <a href="https://anilist.co" target="_blank" rel="noreferrer">AniList</a>,{' '}
+        <a href="https://vndb.org" target="_blank" rel="noreferrer">VNDB</a>, MyAnimeList, MangaUpdates, Kitsu, Wikipedia and Steam ·
         scene search by <a href="https://trace.moe" target="_blank" rel="noreferrer">trace.moe</a>
       </footer>
     </div>

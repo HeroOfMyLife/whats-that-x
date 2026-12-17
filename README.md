@@ -54,6 +54,21 @@ lets the app check Western comics that have no English Wikipedia page, with thei
 
 Optional: `MAX_CANDIDATES` (1–5, default 3) sets how many guesses the AI may return.
 
+Optional, free: a **backup AI** for when Gemini's free quota runs out or it's overloaded. Any
+OpenAI-compatible service works; set `BACKUP_AI_KEY` and `BACKUP_AI_MODEL` (a model name from that
+service's model list), plus `BACKUP_AI_URL` if it isn't Groq:
+
+| Service | `BACKUP_AI_URL` | Key from |
+|---|---|---|
+| Groq (default) | *(leave empty)* | [console.groq.com/keys](https://console.groq.com/keys) |
+| OpenRouter (models ending in `:free`) | `https://openrouter.ai/api/v1` | [openrouter.ai/keys](https://openrouter.ai/keys) |
+| Mistral | `https://api.mistral.ai/v1` | [console.mistral.ai](https://console.mistral.ai) |
+
+The backup is text only: it doesn't see screenshots, but still gets the description and trace.moe's scene hint.
+
+Optional: `RATE_LIMIT_PER_MINUTE` (default 6) and `RATE_LIMIT_PER_DAY` (default 60) searches per person,
+so one person or a bot can't use up the free AI quota for everyone.
+
 Recommended: `CONTACT_URL` (e.g. your GitHub repo URL). Wikipedia gives anonymous apps with no contact
 details only 10 requests a minute; with one it allows 200, which matters once several people use the app.
 
@@ -65,6 +80,7 @@ npm run dev
 ```
 
 With the app running, `npm run test:smoke` checks the main features end to end (about 4 minutes).
+It runs more than 6 searches a minute, so start the app with `RATE_LIMIT_PER_MINUTE=30` in `.env` first.
 
 Open http://localhost:5174.
 
@@ -81,13 +97,18 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
 |---|---|
 | React UI (describe, screenshot, filters, results, refine loop) | `src/App.tsx` |
 | API server (validation, error handling) | `server/index.ts` |
-| AI prompt + structured output schema (Claude or Gemini), trace.moe | `server/identify.ts` |
+| Answer cache and per-person rate limit | `server/guard.ts` |
+| AI prompt + structured output schema (Claude or Gemini, free backup AI), trace.moe | `server/identify.ts` |
 | Verification: AniList, MyAnimeList, MangaUpdates, Comic Vine, Wikipedia + Steam, VNDB | `server/verify.ts` |
 | Character lookup: AniList, then Kitsu | `server/verify.ts` (`worksForCharacters`) |
 | End-to-end smoke test (26 cases) | `scripts/smoke-test.mjs` |
 
 - The AI (**Claude Opus 5.5**, or **Gemini** on the free tier) returns **structured JSON** from one
   shared Zod schema, so either provider gives the same shape. Gemini output is re-validated before use.
+- **Keeping it free:** a repeated search (same description and filters, ignoring case and spacing) gets the
+  saved answer for 12 hours, with no AI call. Answers where a database was too busy to check a title aren't
+  saved. Each person gets 6 new searches a minute and 60 a day. When Gemini's quota is used up, overloaded
+  or too slow, a free backup AI answers instead, and the page says so.
 - Candidates **and** their connections are verified in one pass: one batched AniList GraphQL request
   plus parallel Wikipedia/Steam/VNDB lookups. Every source is free and needs no key.
 - A search result is only accepted if its **name matches** (scored on title, country of origin and year),
@@ -210,6 +231,8 @@ The `Dockerfile` runs the same app on any Docker host (it listens on `PORT`, def
 - Obscure Manfra, Western comics and web novels with no AniList entry *and* no English Wikipedia page still show as "not verified" even when real.
 - Without `CONTACT_URL`, heavy use can hit Wikipedia's 10-requests-a-minute limit, and some comics, games and Manfra then show as "not verified" until it resets.
 - Game covers come from Steam, so console- and mobile-only games (or any game while Steam is slow) show Wikipedia's image instead.
+- The cache and rate limit are kept in memory, so they reset when the free server restarts. The rate limit
+  goes by the visitor's address, which a determined visitor could fake.
 - Free-tier Gemini response times vary a lot (usually 5–15s, occasionally 40s+). A paid model is far more consistent.
 - AniList's search sometimes returns a related entry (e.g. an OVA instead of the TV series).
 - Scene search (trace.moe) works for anime only. Manga and manhwa panels rely on the AI's vision.
